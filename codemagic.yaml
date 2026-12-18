@@ -3,15 +3,14 @@ workflows:
     name: Tlight iOS (TestFlight)
     instance_type: mac_mini_m2
     max_build_duration: 60
+    integrations:
+      # Nom de la clé App Store Connect enregistrée dans Codemagic
+      app_store_connect: tlight_key
     environment:
       xcode: latest
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.damien.tlight
-      groups:
-        # Doit contenir APP_STORE_CONNECT_PRIVATE_KEY,
-        # APP_STORE_CONNECT_KEY_IDENTIFIER et APP_STORE_CONNECT_ISSUER_ID
-        - app_store_credentials
       vars:
         TEMPLATE_FILE: ios.zip
         GODOT_VERSION: &godot_version "4.8"
@@ -59,9 +58,7 @@ workflows:
       - /tmp/xcodebuild_logs/*.log
     publishing:
       app_store_connect:
-        api_key: $APP_STORE_CONNECT_PRIVATE_KEY
-        key_id: $APP_STORE_CONNECT_KEY_IDENTIFIER
-        issuer_id: $APP_STORE_CONNECT_ISSUER_ID
+        auth: integration
         # false : le build arrive dans TestFlight pour les testeurs internes.
         # true : il est aussi soumis à Apple pour des testeurs externes.
         submit_to_testflight: false
