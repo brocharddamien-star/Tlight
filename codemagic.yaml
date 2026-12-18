@@ -13,15 +13,17 @@ workflows:
         # APP_STORE_CONNECT_KEY_IDENTIFIER et APP_STORE_CONNECT_ISSUER_ID
         - app_store_credentials
       vars:
-        GODOT_VERSION: "4.8"
-        GODOT_SHA512: 3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5
-        TEMPLATES_SHA512: 1a9f118018565249d83751c9278940b08c1c00bf5c02951a55741a122cefed497fe7178832ec3818b3887f7adab03b0e4f07b0526080325292d2a08679f7e307
+        TEMPLATE_FILE: ios.zip
+        GODOT_VERSION: &godot_version "4.8"
+        GODOT_SHA512: &godot_sha 3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5
+        TEMPLATES_SHA512: &templates_sha 1a9f118018565249d83751c9278940b08c1c00bf5c02951a55741a122cefed497fe7178832ec3818b3887f7adab03b0e4f07b0526080325292d2a08679f7e307
     cache:
       cache_paths:
         - $HOME/godot
         - $HOME/Library/Application Support/Godot/export_templates
     scripts:
-      - name: Installer Godot et son modèle iOS
+      - &installer_godot
+        name: Installer Godot et son modèle d'export
         script: |
           set -e
           URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
@@ -32,11 +34,11 @@ workflows:
             mkdir -p "$HOME/godot"
             unzip -q -o /tmp/godot.zip -d "$HOME/godot"
           fi
-          if [ ! -f "$TEMPLATES/ios.zip" ]; then
+          if [ ! -f "$TEMPLATES/$TEMPLATE_FILE" ]; then
             curl -fL --retry 3 -o /tmp/templates.tpz "$URL/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
             echo "$TEMPLATES_SHA512  /tmp/templates.tpz" | shasum -a 512 -c -
             mkdir -p "$TEMPLATES"
-            unzip -q -o -j /tmp/templates.tpz templates/ios.zip templates/version.txt -d "$TEMPLATES"
+            unzip -q -o -j /tmp/templates.tpz "templates/$TEMPLATE_FILE" templates/version.txt -d "$TEMPLATES"
           fi
       - name: Générer le projet Xcode
         script: |
@@ -63,3 +65,41 @@ workflows:
         # false : le build arrive dans TestFlight pour les testeurs internes.
         # true : il est aussi soumis à Apple pour des testeurs externes.
         submit_to_testflight: false
+
+  android-workflow:
+    name: Tlight Android (APK)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      java: 17
+      android_signing:
+        # Nom de la clé dans Codemagic, le même que pour breath_light
+        - keystore_reference
+      vars:
+        TEMPLATE_FILE: android_release.apk
+        GODOT_VERSION: *godot_version
+        GODOT_SHA512: *godot_sha
+        TEMPLATES_SHA512: *templates_sha
+    cache:
+      cache_paths:
+        - $HOME/godot
+        - $HOME/Library/Application Support/Godot/export_templates
+    scripts:
+      - *installer_godot
+      - name: Fabriquer l'APK signé
+        script: |
+          set -e
+          GODOT="$HOME/godot/Godot.app/Contents/MacOS/Godot"
+          SETTINGS="$HOME/Library/Application Support/Godot/editor_settings-${GODOT_VERSION}.tres"
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/java_sdk_path = "%s"\nexport/android/android_sdk_path = "%s"\n' \
+            "$JAVA_HOME" "$ANDROID_SDK_ROOT" > "$SETTINGS"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$CM_KEYSTORE_PATH"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_USER="$CM_KEY_ALIAS"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$CM_KEYSTORE_PASSWORD"
+          perl -pi -e 's/^version\/code=.*/version\/code=$ENV{PROJECT_BUILD_NUMBER}/' export_presets.cfg
+          mkdir -p build
+          "$GODOT" --headless --path . --import
+          "$GODOT" --headless --path . --export-release Android build/tlight.apk
+          test -f build/tlight.apk
+    artifacts:
+      - build/tlight.apk
