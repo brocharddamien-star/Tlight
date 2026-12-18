@@ -3,6 +3,15 @@ workflows:
     name: Tlight iOS (TestFlight)
     instance_type: mac_mini_m2
     max_build_duration: 60
+    # Build automatique à chaque push sur main ; un nouveau push annule le build en cours
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
     integrations:
       # Nom de la clé App Store Connect enregistrée dans Codemagic
       app_store_connect: Tlight App Store
