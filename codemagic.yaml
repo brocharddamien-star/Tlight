@@ -5,7 +5,7 @@ workflows:
     max_build_duration: 60
     integrations:
       # Nom de la clé App Store Connect enregistrée dans Codemagic
-      app_store_connect: tlight_key
+      app_store_connect: Tlight App Store
     environment:
       xcode: latest
       ios_signing:
