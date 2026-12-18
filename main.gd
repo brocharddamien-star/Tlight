@@ -1,17 +1,19 @@
 extends Node3D
-## Tlight, deux modes :
+## Tlight, trois modes :
 ## - labyrinthe : 10 niveaux. Sortir du labyrinthe sans toucher ni les murs,
 ##   ni son propre mur de lumière, avant que la moto n'aille trop vite ;
 ## - survie : un couloir sans fin et sans embranchement, de plus en plus vite.
-##   Tenir le plus longtemps possible. Pas de carte.
+##   Tenir le plus longtemps possible. Pas de carte ;
+## - arène : vue de dessus, contre 1 à 7 bots. Le dernier en vie gagne.
 ## Flèches gauche / droite (ou boutons à l'écran) = quart de tour.
 
 const Maze := preload("res://maze.gd")
 const MapView := preload("res://map_view.gd")
 const Corridor := preload("res://corridor.gd")
+const Arena := preload("res://arena.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
-enum Mode { LABYRINTH, SURVIVAL }
+enum Mode { LABYRINTH, SURVIVAL, ARENA }
 
 # Mode survie : vitesse de départ, et durée qui joue le rôle du « chemin idéal »
 # dans speed_at (x2,3 après 30 s, x4,6 après 60 s).
@@ -74,6 +76,10 @@ var ideal_time := 1.0              # chemin idéal parcouru à la vitesse de dé
 var records_path := "user://records.cfg"
 var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie, en secondes
+var arena_wins := {}               # nombre de bots -> victoires
+var bot_count := 3
+var arena: Arena
+var turn_buttons: Array[Button] = []
 
 var bike: Node3D
 var camera: Camera3D
@@ -133,7 +139,10 @@ func _physics_process(delta: float) -> void:
 			countdown_label.hide()
 			state = State.PLAYING
 	elif state == State.PLAYING:
-		step(delta)
+		if mode == Mode.ARENA:
+			_step_arena(delta)
+		else:
+			step(delta)
 	_update_camera(delta)
 
 
@@ -142,16 +151,25 @@ func _physics_process(delta: float) -> void:
 func show_menu() -> void:
 	if mode == Mode.SURVIVAL:
 		load_survival()
+	elif mode == Mode.ARENA:
+		_set_arena_layout(true)
+		arena.setup(bot_count)
 	else:
 		load_level(level)
 	state = State.MENU
 	var subtitle := "Trouve la sortie vite : la moto accélère sans arrêt !"
 	if mode == Mode.SURVIVAL:
 		subtitle = "Un couloir sans fin, de plus en plus vite. Tiens le plus longtemps possible !"
+	elif mode == Mode.ARENA:
+		subtitle = "Une arène vide, des bots, des murs de lumière. Le dernier en vie gagne !"
 	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
 	_add_mode_tabs()
 	if mode == Mode.LABYRINTH:
 		_add_level_grid()
+	elif mode == Mode.ARENA:
+		_add_bot_picker()
+		_add_message("Victoires avec %d bot%s : %d" % [bot_count, "s" if bot_count > 1 else "",
+				arena_wins.get(bot_count, 0)], 15, GREEN)
 	else:
 		var best := _format_time(survival_record) if survival_record > 0.0 else "--"
 		_add_message("Record : %s" % best, 18, GREEN)
@@ -160,8 +178,13 @@ func show_menu() -> void:
 	if mode == Mode.LABYRINTH:
 		_select_level(level)
 	else:
-		start_button.text = "START GAME : SURVIE"
+		start_button.text = "START GAME : SURVIE" if mode == Mode.SURVIVAL else "START GAME : ARÈNE"
 		start_button.grab_focus()
+
+
+func _select_bots(count: int) -> void:
+	bot_count = count
+	show_menu()
 
 
 func _select_mode(new_mode: Mode) -> void:
@@ -173,6 +196,8 @@ func _select_mode(new_mode: Mode) -> void:
 func start_game() -> void:
 	if mode == Mode.SURVIVAL:
 		load_survival()   # un nouveau couloir à chaque partie
+	elif mode == Mode.ARENA:
+		arena.setup(bot_count)
 	else:
 		_reset()
 	overlay.hide()
@@ -192,6 +217,7 @@ func load_level(number: int) -> void:
 	maze = Maze.new(level)
 	base_speed = maze.base_speed
 	ideal_time = (maze.solution.size() - 1) * CELL / base_speed
+	_set_arena_layout(false)
 	_new_level_root()
 	_make_floor()
 	wall_rects.clear()
@@ -208,6 +234,7 @@ func load_survival() -> void:
 	corridor = Corridor.new()
 	base_speed = SURVIVAL_SPEED
 	ideal_time = SURVIVAL_RAMP
+	_set_arena_layout(false)
 	_new_level_root()
 	_make_endless_floor()
 	corridor_root = null
@@ -221,6 +248,19 @@ func _new_level_root() -> void:
 		level_root.queue_free()
 	level_root = Node3D.new()
 	add_child(level_root)
+
+
+## En arène, plus de vue 3D ni de panneaux : la vue de dessus prend tout l'écran.
+func _set_arena_layout(on: bool) -> void:
+	arena.visible = on
+	get_viewport().disable_3d = on
+	level_label.visible = not on
+	map_panel.visible = not on
+	info_panel.visible = not on
+	var right := 1.0 if on else VIEW_SHARE
+	countdown_label.anchor_right = right
+	turn_buttons[1].anchor_left = right
+	turn_buttons[1].anchor_right = right
 
 
 ## Pas de carte en survie : le panneau d'infos prend toute la colonne de droite.
@@ -261,6 +301,32 @@ func step(delta: float) -> void:
 	else:
 		_follow_floor()
 	_update_infos()
+
+
+func _step_arena(delta: float) -> void:
+	arena.step(delta)
+	if arena.is_over():
+		_end_arena()
+
+
+func _end_arena() -> void:
+	var total := arena.bikes.size()
+	var plural := "s" if bot_count > 1 else ""
+	if arena.player_alive():
+		state = State.WON
+		arena_wins[bot_count] = arena_wins.get(bot_count, 0) + 1
+		_save_records()
+		_show_overlay("VICTOIRE !", GREEN, "Dernier en vie face à %d bot%s, en %s." % [bot_count, plural,
+				_format_time(arena.elapsed)], 0.75)
+	elif arena.bots_alive() == 0:
+		state = State.LOST
+		_show_overlay("ÉGALITÉ", ORANGE, "Le dernier bot et toi avez explosé en même temps.", 0.75)
+	else:
+		state = State.LOST
+		_show_overlay("GAME OVER", RED, "Tu finis %de sur %d, après %s." % [arena.bots_alive() + 1, total,
+				_format_time(arena.elapsed)], 0.75)
+	_add_message("Victoires avec %d bot%s : %d" % [bot_count, plural, arena_wins.get(bot_count, 0)], 15, MUTED)
+	_add_end_buttons()
 
 
 func _lose(cause: String) -> void:
@@ -309,6 +375,9 @@ func _load_records() -> void:
 		if file.has_section_key("labyrinthe", "niveau_%d" % i):
 			records[i] = file.get_value("labyrinthe", "niveau_%d" % i)
 	survival_record = file.get_value("survie", "record", 0.0)
+	for n in range(1, Arena.MAX_BOTS + 1):
+		if file.has_section_key("arene", "victoires_%d_bots" % n):
+			arena_wins[n] = file.get_value("arene", "victoires_%d_bots" % n)
 
 
 func _save_records() -> void:
@@ -317,6 +386,8 @@ func _save_records() -> void:
 		file.set_value("labyrinthe", "niveau_%d" % i, records[i])
 	if survival_record > 0.0:
 		file.set_value("survie", "record", survival_record)
+	for n: int in arena_wins:
+		file.set_value("arene", "victoires_%d_bots" % n, arena_wins[n])
 	if file.save(records_path) != OK:
 		push_warning("Impossible d'enregistrer les records")
 
@@ -346,6 +417,9 @@ func turn_right() -> void:
 
 func _turn(angle: float) -> void:
 	if state != State.PLAYING:
+		return
+	if mode == Mode.ARENA:
+		arena.queue_turn(1 if angle > 0.0 else -1)
 		return
 	direction = direction.rotated(Vector3.UP, angle).round()
 	bike.rotation.y = wrapf(bike.rotation.y + angle, -PI, PI)
@@ -700,6 +774,13 @@ func _make_ui() -> void:
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(ui)
 
+	# Arène vue de dessus, sous tout le reste de l'interface
+	arena = Arena.new()
+	arena.set_anchors_preset(Control.PRESET_FULL_RECT)
+	arena.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	arena.hide()
+	ui.add_child(arena)
+
 	# Vue 3D, à gauche
 	level_label = _label("", 11, Color("8fd9ea"))
 	level_label.position = Vector2(16, 12)
@@ -710,8 +791,8 @@ func _make_ui() -> void:
 	countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	ui.add_child(countdown_label)
-	_add_turn_button(ui, 0.0, 20.0, 1.0, turn_left)
-	_add_turn_button(ui, VIEW_SHARE, -96.0, -1.0, turn_right)
+	turn_buttons.append(_add_turn_button(ui, 0.0, 20.0, 1.0, turn_left))
+	turn_buttons.append(_add_turn_button(ui, VIEW_SHARE, -96.0, -1.0, turn_right))
 
 	# Carte, en haut à droite
 	var map_box := _side_panel(ui, 0.0, 0.5, "CARTE")
@@ -785,7 +866,7 @@ func _add_info(row: HBoxContainer, title: String, color: Color) -> Label:
 	return value
 
 
-func _add_turn_button(ui: Control, anchor: float, x: float, side: float, action: Callable) -> void:
+func _add_turn_button(ui: Control, anchor: float, x: float, side: float, action: Callable) -> Button:
 	var button := Button.new()
 	button.focus_mode = Control.FOCUS_NONE
 	button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
@@ -806,6 +887,7 @@ func _add_turn_button(ui: Control, anchor: float, x: float, side: float, action:
 	arrow.default_color = CYAN
 	arrow.position = Vector2(38, 38)
 	button.add_child(arrow)
+	return button
 
 
 func _show_overlay(title: String, color: Color, message: String, dim: float) -> void:
@@ -865,16 +947,36 @@ func _add_mode_tabs() -> void:
 	row.add_theme_constant_override("separation", 12)
 	overlay_box.add_child(row)
 	mode_buttons.clear()
-	for entry: Array in [[Mode.LABYRINTH, "MODE LABYRINTHE"], [Mode.SURVIVAL, "MODE SURVIE"]]:
+	for entry: Array in [[Mode.LABYRINTH, "MODE LABYRINTHE"], [Mode.SURVIVAL, "MODE SURVIE"],
+			[Mode.ARENA, "MODE ARÈNE"]]:
 		var button := Button.new()
 		button.text = entry[1]
-		button.custom_minimum_size = Vector2(190, 36)
+		button.custom_minimum_size = Vector2(180, 36)
 		button.add_theme_font_size_override("font_size", 15)
 		var color := ORANGE if entry[0] == mode else MUTED
 		_style_button(button, Color(color, 0.15 if entry[0] == mode else 0.03), color, 8)
 		button.pressed.connect(_select_mode.bind(entry[0]))
 		row.add_child(button)
 		mode_buttons.append(button)
+
+
+## Choix du nombre de bots, de 1 à 7.
+func _add_bot_picker() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row)
+	var title := _label("Bots :", 15, TEXT)
+	row.add_child(title)
+	for n in range(1, Arena.MAX_BOTS + 1):
+		var button := Button.new()
+		button.text = str(n)
+		button.custom_minimum_size = Vector2(48, 44)
+		button.add_theme_font_size_override("font_size", 16)
+		var color := ORANGE if n == bot_count else MUTED
+		_style_button(button, Color(color, 0.2 if n == bot_count else 0.04), color, 8)
+		button.pressed.connect(_select_bots.bind(n))
+		row.add_child(button)
 
 
 func _add_end_buttons() -> void:
