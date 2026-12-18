@@ -1,0 +1,775 @@
+extends Node3D
+## Tlight, mode labyrinthe : 10 niveaux. Sortir du labyrinthe sans toucher
+## ni les murs, ni son propre mur de lumière, avant que la moto n'aille trop vite.
+## Flèches gauche / droite (ou boutons à l'écran) = quart de tour.
+
+const Maze := preload("res://maze.gd")
+const MapView := preload("res://map_view.gd")
+
+enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
+
+# Accélération : r = temps écoulé / temps du chemin idéal à la vitesse de départ.
+# vitesse = départ * (1 + ACCEL_A * r + ACCEL_B * r²) : x2,3 pour r = 1,
+# x4,6 pour r = 2. Augmenter ces deux valeurs pour durcir le jeu.
+const ACCEL_A := 0.8
+const ACCEL_B := 0.5
+const MAX_SPEED := 100.0
+const MAX_MOVE := 0.25       # déplacement maximal entre deux tests de collision
+const COUNTDOWN := 3.0       # le temps de lire la carte avant le départ
+const KMH_PER_UNIT := 12.0   # pour l'affichage : 10 unités/s = 120 km/h
+const CELL := 16.0           # taille d'une case du labyrinthe
+const GRID_STEP := 2.0       # espacement des lignes au sol
+
+const WALL_HEIGHT := 4.0
+const WALL_HALF := 0.15      # demi-épaisseur des murs du labyrinthe
+const TRAIL_HEIGHT := 1.1
+const TRAIL_LIFETIME := 20.0 # durée de vie du mur de lumière, en secondes
+const TRAIL_HALF := 0.06     # demi-épaisseur du mur de lumière
+
+const BIKE_NOSE := 0.9       # distance du centre à l'avant de la moto
+const BIKE_HALF_WIDTH := 0.25
+
+const CAM_DISTANCE := 7.0
+const CAM_HEIGHT := 3.0
+const CAM_FOV := 70.0
+const VIEW_SHARE := 2.0 / 3.0   # part de l'écran occupée par la vue 3D
+
+const CYAN := Color("3fe6ff")
+const ORANGE := Color("ff9a3c")
+const GREEN := Color("5dff9a")
+const RED := Color("ff4d5e")
+const TEXT := Color("e6f6ff")
+const MUTED := Color("9db4c2")
+const PANEL := Color("050b10")
+const BORDER := Color("12303d")
+
+var state := State.MENU
+var level := 1
+var maze: Maze
+var elapsed := 0.0
+var countdown := 0.0
+var speed := 0.0
+var ideal_time := 1.0              # chemin idéal parcouru à la vitesse de départ
+
+var records_path := "user://records.cfg"
+var records := {}                  # niveau -> meilleur temps en secondes
+
+var bike: Node3D
+var camera: Camera3D
+var cam_yaw := 0.0
+var direction := Vector3.FORWARD   # vers le haut de la carte au départ
+
+var level_root: Node3D             # sol, murs et sortie du niveau affiché
+var wall_rects: Array[Rect2] = []
+var trail_points: Array[Vector2] = []          # bout du mur puis chaque virage (x, z)
+var trail_meshes: Array[MeshInstance3D] = []   # un pan de mur par ligne droite
+var trail_root: Node3D
+var trail_material: StandardMaterial3D
+
+var map_view: MapView
+var level_label: Label
+var countdown_label: Label
+var record_label: Label
+var chrono_label: Label
+var speed_label: Label
+var overlay: ColorRect
+var overlay_box: VBoxContainer
+var level_buttons: Array[Button] = []
+var start_button: Button
+
+
+func _ready() -> void:
+	trail_material = _neon_material(Color(ORANGE, 0.6), 1.5)
+	trail_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_make_environment()
+	_make_bike()
+	_make_camera()
+	_make_ui()
+	get_viewport().size_changed.connect(_update_projection)
+	_update_projection()
+	_load_records()
+	level = _first_unbeaten_level()
+	show_menu()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_left"):
+		turn_left()
+	elif event.is_action_pressed("ui_right"):
+		turn_right()
+	elif event.is_action_pressed("ui_cancel") and state != State.MENU:
+		show_menu()
+
+
+func _physics_process(delta: float) -> void:
+	if state == State.COUNTDOWN:
+		countdown -= delta
+		countdown_label.text = str(ceili(countdown))
+		if countdown <= 0.0:
+			countdown_label.hide()
+			state = State.PLAYING
+	elif state == State.PLAYING:
+		step(delta)
+	_update_camera(delta)
+
+
+# --- Déroulement de la partie -------------------------------------------
+
+func show_menu() -> void:
+	load_level(level)
+	state = State.MENU
+	_show_overlay("TLIGHT", CYAN, "Trouve la sortie vite : la moto accélère sans arrêt !", 0.85)
+	_add_mode_card("MODE LABYRINTHE")
+	_add_level_grid()
+	start_button = _add_button("", start_game)
+	start_button.custom_minimum_size.x = 260
+	_select_level(level)
+
+
+func start_game() -> void:
+	_reset()
+	overlay.hide()
+	countdown = COUNTDOWN
+	countdown_label.text = str(ceili(countdown))
+	countdown_label.show()
+	state = State.COUNTDOWN
+
+
+func next_level() -> void:
+	load_level(level + 1)
+	start_game()
+
+
+func load_level(number: int) -> void:
+	level = number
+	maze = Maze.new(level)
+	ideal_time = (maze.solution.size() - 1) * CELL / maze.base_speed
+	if level_root:
+		level_root.queue_free()
+	level_root = Node3D.new()
+	add_child(level_root)
+	_make_floor()
+	_make_walls()
+	_make_exit()
+	map_view.maze = maze
+	level_label.text = "LABYRINTHE %d / %d" % [level, Maze.LEVELS.size()]
+	_reset()
+
+
+## Vitesse après un certain temps de jeu : elle monte de plus en plus vite.
+func speed_at(time: float) -> float:
+	var ratio := time / ideal_time
+	return minf(maze.base_speed * (1.0 + ACCEL_A * ratio + ACCEL_B * ratio * ratio), MAX_SPEED)
+
+
+func step(delta: float) -> void:
+	elapsed += delta
+	speed = speed_at(elapsed)
+
+	# À grande vitesse, on avance en plusieurs fois pour ne traverser aucun mur
+	var moves := ceili(speed * delta / MAX_MOVE)
+	for i in moves:
+		bike.position += direction * speed * delta / moves
+		var cause := _collision()
+		if cause != "":
+			_lose(cause)
+			break
+		if maze.exit_rect.has_point(_flat(bike.position) / CELL):
+			_win()
+			break
+	_erase_old_trail(delta)
+	_update_trail()
+	_discover()
+	_update_infos()
+
+
+func _lose(cause: String) -> void:
+	state = State.LOST
+	_show_overlay("GAME OVER", RED, cause, 0.75)
+	_add_end_buttons()
+
+
+func _win() -> void:
+	state = State.WON
+	var previous: float = records.get(level, INF)
+	var message := "Niveau %d terminé en %s" % [level, _format_time(elapsed)]
+	if level == Maze.LEVELS.size():
+		message += "\nBravo, c'était le dernier niveau !"
+	_show_overlay("VICTOIRE !", GREEN, message, 0.9)
+	if elapsed < previous:
+		records[level] = elapsed
+		_save_records()
+		var old := "" if previous == INF else "   (ancien : %s)" % _format_time(previous)
+		_add_message("NOUVEAU RECORD !" + old, 18, ORANGE)
+	else:
+		_add_message("Record : %s   (+%.2f s)" % [_format_time(previous), elapsed - previous], 15, MUTED)
+	_add_end_buttons()
+
+
+# --- Records ------------------------------------------------------------
+
+func _load_records() -> void:
+	var file := ConfigFile.new()
+	if file.load(records_path) != OK:
+		return
+	for i in range(1, Maze.LEVELS.size() + 1):
+		if file.has_section_key("labyrinthe", "niveau_%d" % i):
+			records[i] = file.get_value("labyrinthe", "niveau_%d" % i)
+
+
+func _save_records() -> void:
+	var file := ConfigFile.new()
+	for i: int in records:
+		file.set_value("labyrinthe", "niveau_%d" % i, records[i])
+	if file.save(records_path) != OK:
+		push_warning("Impossible d'enregistrer les records")
+
+
+## Un niveau s'ouvre quand le précédent est terminé (donc quand il a un record).
+func is_unlocked(number: int) -> bool:
+	return number == 1 or records.has(number) or records.has(number - 1)
+
+
+func _first_unbeaten_level() -> int:
+	for i in range(1, Maze.LEVELS.size() + 1):
+		if not records.has(i):
+			return i
+	return Maze.LEVELS.size()
+
+
+# --- Virages et remise à zéro -------------------------------------------
+
+
+func turn_left() -> void:
+	_turn(PI / 2)
+
+
+func turn_right() -> void:
+	_turn(-PI / 2)
+
+
+func _turn(angle: float) -> void:
+	if state != State.PLAYING:
+		return
+	direction = direction.rotated(Vector3.UP, angle).round()
+	bike.rotation.y = wrapf(bike.rotation.y + angle, -PI, PI)
+	_start_trail_segment()
+
+
+func _reset() -> void:
+	elapsed = 0.0
+	speed = maze.base_speed
+	countdown_label.hide()
+	bike.position = Vector3(maze.start.x * CELL, 0, maze.start.y * CELL)
+	direction = Vector3(maze.start_dir.x, 0, maze.start_dir.y)
+	cam_yaw = Vector3.FORWARD.signed_angle_to(direction, Vector3.UP)
+	bike.rotation = Vector3(0, cam_yaw, 0)
+	for mesh in trail_meshes:
+		mesh.queue_free()
+	trail_meshes.clear()
+	trail_points.clear()
+	map_view.clear()
+	_start_trail_segment()
+	_update_infos()
+
+
+# --- Mur de lumière et collisions ---------------------------------------
+
+func _start_trail_segment() -> void:
+	trail_points.append(_flat(bike.position))
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = BoxMesh.new()
+	mesh.material_override = trail_material
+	trail_root.add_child(mesh)
+	trail_meshes.append(mesh)
+	_update_trail()
+
+
+## Efface ce qui a plus de TRAIL_LIFETIME secondes : le bout du mur refait le
+## trajet de la moto, à la vitesse qu'elle avait à ce moment-là.
+func _erase_old_trail(delta: float) -> void:
+	if elapsed <= TRAIL_LIFETIME:
+		return
+	var distance := speed_at(elapsed - TRAIL_LIFETIME) * delta
+	while trail_points.size() > 1 and distance >= trail_points[0].distance_to(trail_points[1]):
+		distance -= trail_points[0].distance_to(trail_points[1])
+		trail_points.pop_front()
+		trail_meshes.pop_front().queue_free()
+	var next := trail_points[1] if trail_points.size() > 1 else _flat(bike.position)
+	trail_points[0] = trail_points[0].move_toward(next, distance)
+
+
+## Ajuste le pan de mur le plus ancien, qui s'efface, et le dernier, qui suit la moto.
+func _update_trail() -> void:
+	if trail_points.size() > 1:
+		_stretch_trail(0, trail_points[1])
+	_stretch_trail(trail_points.size() - 1, _flat(bike.position))
+
+	var path := PackedVector2Array()
+	for p in trail_points:
+		path.append(p / CELL)
+	path.append(_flat(bike.position) / CELL)
+	map_view.path = path
+	map_view.queue_redraw()
+
+
+func _stretch_trail(index: int, end: Vector2) -> void:
+	var rect := _segment_rect(trail_points[index], end, TRAIL_HALF)
+	var center := rect.get_center()
+	trail_meshes[index].position = Vector3(center.x, TRAIL_HEIGHT / 2.0, center.y)
+	trail_meshes[index].scale = Vector3(rect.size.x, TRAIL_HEIGHT, rect.size.y)
+
+
+## Ajoute à la carte la case de la moto et celles qu'elle voit droit devant.
+func _discover() -> void:
+	var cell := Vector2i((_flat(bike.position) / CELL).floor())
+	var ahead := Vector2i(_flat(direction))
+	map_view.discover(cell)
+	while maze.is_open(cell, ahead):
+		cell += ahead
+		map_view.discover(cell)
+
+
+## Renvoie la cause du choc, ou "" s'il n'y en a pas.
+func _collision() -> String:
+	var pos := _flat(bike.position)
+	var dir := _flat(direction)
+	var front := _segment_rect(pos + dir * 0.3, pos + dir * BIKE_NOSE, 0.0)
+	var side := dir.abs()
+	front = front.grow_individual(side.y * BIKE_HALF_WIDTH, side.x * BIKE_HALF_WIDTH,
+			side.y * BIKE_HALF_WIDTH, side.x * BIKE_HALF_WIDTH)
+
+	for rect in wall_rects:
+		if rect.intersects(front):
+			return "Tu as percuté un mur du labyrinthe."
+
+	# Les deux derniers pans partent de la moto : elle ne peut pas les percuter.
+	for i in range(trail_points.size() - 2):
+		if _segment_rect(trail_points[i], trail_points[i + 1], TRAIL_HALF).intersects(front):
+			return "Tu as percuté ton mur de lumière."
+	return ""
+
+
+func _segment_rect(a: Vector2, b: Vector2, half: float) -> Rect2:
+	return Rect2(a, b - a).abs().grow(half)
+
+
+func _flat(v: Vector3) -> Vector2:
+	return Vector2(v.x, v.z)
+
+
+# --- Caméra -------------------------------------------------------------
+
+func _update_camera(delta: float) -> void:
+	# La caméra pivote derrière la moto avec un léger retard
+	cam_yaw = lerp_angle(cam_yaw, bike.rotation.y, 1.0 - exp(-6.0 * delta))
+	var back := Vector3.BACK.rotated(Vector3.UP, cam_yaw)
+	var distance := _free_distance(_flat(bike.position), _flat(back))
+	camera.position = bike.position + back * distance + Vector3.UP * CAM_HEIGHT
+	camera.look_at(bike.position - back * 6.0 + Vector3.UP * 0.5)
+
+
+## Recul possible de la caméra avant de traverser un mur.
+func _free_distance(from: Vector2, dir: Vector2) -> float:
+	var d := 0.5
+	while d < CAM_DISTANCE:
+		for rect in wall_rects:
+			if rect.grow(0.4).has_point(from + dir * d):
+				return maxf(d - 0.25, 0.5)
+		d += 0.25
+	return CAM_DISTANCE
+
+
+## Décale l'image pour centrer la moto dans les deux tiers gauches de l'écran.
+func _update_projection() -> void:
+	var screen := get_viewport().get_visible_rect().size
+	var height := 2.0 * 0.1 * tan(deg_to_rad(CAM_FOV / 2.0))
+	var width := height * screen.x / screen.y
+	camera.set_frustum(height, Vector2(width * (1.0 - VIEW_SHARE) / 2.0, 0), 0.1, 400.0)
+
+
+# --- Construction de la scène -------------------------------------------
+
+func _make_environment() -> void:
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("02040a")
+	env.glow_enabled = true
+	var world_env := WorldEnvironment.new()
+	world_env.environment = env
+	add_child(world_env)
+
+
+func _make_floor() -> void:
+	var w := maze.cols * CELL
+	var h := maze.rows * CELL
+
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(w, h)
+	ground.mesh = plane
+	ground.position = Vector3(w / 2.0, 0, h / 2.0)
+	ground.material_override = _neon_material(Color("030d14"), 0.0)
+	level_root.add_child(ground)
+
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_LINES, _neon_material(Color("1c6f86"), 0.0))
+	for i in range(int(w / GRID_STEP) + 1):
+		im.surface_add_vertex(Vector3(i * GRID_STEP, 0.02, 0))
+		im.surface_add_vertex(Vector3(i * GRID_STEP, 0.02, h))
+	for i in range(int(h / GRID_STEP) + 1):
+		im.surface_add_vertex(Vector3(0, 0.02, i * GRID_STEP))
+		im.surface_add_vertex(Vector3(w, 0.02, i * GRID_STEP))
+	im.surface_end()
+	var lines := MeshInstance3D.new()
+	lines.mesh = im
+	level_root.add_child(lines)
+
+
+func _make_walls() -> void:
+	wall_rects.clear()
+	var fills: Array[AABB] = []
+	var edges: Array[AABB] = []
+	for w in maze.walls:
+		var a := Vector2(w.x, w.y) * CELL
+		var b := Vector2(w.z, w.w) * CELL
+		var rect := _segment_rect(a, b, WALL_HALF)
+		wall_rects.append(rect)
+		fills.append(_box(rect, 0.0, WALL_HEIGHT))
+		# Arêtes néon : en haut, en bas et aux deux bouts
+		edges.append(_box(rect.grow(0.03), WALL_HEIGHT - 0.12, 0.15))
+		edges.append(_box(rect.grow(0.03), 0.0, 0.12))
+		for p: Vector2 in [a, b]:
+			edges.append(_box(Rect2(p, Vector2.ZERO).grow(WALL_HALF + 0.03), 0.0, WALL_HEIGHT))
+	_add_boxes(fills, _neon_material(Color("061a24"), 0.0))
+	_add_boxes(edges, _neon_material(CYAN, 1.0))
+
+
+func _make_exit() -> void:
+	var mat := _neon_material(Color(GREEN, 0.35), 0.8)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var area := Rect2(maze.exit_rect.position * CELL, maze.exit_rect.size * CELL)
+	var boxes: Array[AABB] = [_box(area, 0.03, 0.02)]
+	# Rideau lumineux sur chaque côté ouvert de la case de sortie
+	var cell := Vector2i(maze.exit_rect.position)
+	for dir in Maze.DIRS:
+		if maze.is_open(cell, dir):
+			var middle := area.get_center() + Vector2(dir) * CELL / 2.0
+			var along := Vector2(dir.y, dir.x).abs() * CELL / 2.0
+			boxes.append(_box(_segment_rect(middle - along, middle + along, 0.05), 0.0, WALL_HEIGHT))
+	_add_boxes(boxes, mat)
+
+
+func _box(rect: Rect2, bottom: float, height: float) -> AABB:
+	return AABB(Vector3(rect.position.x, bottom, rect.position.y), Vector3(rect.size.x, height, rect.size.y))
+
+
+## Dessine toutes les boîtes d'un coup, pour rester fluide sur les grands niveaux.
+func _add_boxes(boxes: Array[AABB], mat: Material) -> void:
+	var multi := MultiMesh.new()
+	multi.transform_format = MultiMesh.TRANSFORM_3D
+	multi.mesh = BoxMesh.new()
+	multi.instance_count = boxes.size()
+	for i in boxes.size():
+		multi.set_instance_transform(i, Transform3D(Basis.from_scale(boxes[i].size), boxes[i].get_center()))
+	var node := MultiMeshInstance3D.new()
+	node.multimesh = multi
+	node.material_override = mat
+	level_root.add_child(node)
+
+
+func _make_bike() -> void:
+	trail_root = Node3D.new()
+	add_child(trail_root)
+	bike = Node3D.new()
+	add_child(bike)
+	_add_bike_part(Vector3(0.4, 0.45, 1.7), Vector3(0, 0.55, 0), _neon_material(Color("0b0f14"), 0.0))
+	_add_bike_part(Vector3(0.44, 0.1, 1.74), Vector3(0, 0.6, 0), _neon_material(ORANGE, 2.0))
+	# Deux roues lumineuses
+	for z: float in [-0.6, 0.6]:
+		var wheel := MeshInstance3D.new()
+		var cylinder := CylinderMesh.new()
+		cylinder.top_radius = 0.36
+		cylinder.bottom_radius = 0.36
+		cylinder.height = 0.3
+		wheel.mesh = cylinder
+		wheel.rotation.z = PI / 2
+		wheel.position = Vector3(0, 0.36, z)
+		wheel.material_override = _neon_material(ORANGE, 1.5)
+		bike.add_child(wheel)
+
+
+func _add_bike_part(part_size: Vector3, pos: Vector3, mat: Material) -> void:
+	var part := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = part_size
+	part.mesh = box
+	part.position = pos
+	part.material_override = mat
+	bike.add_child(part)
+
+
+func _make_camera() -> void:
+	camera = Camera3D.new()
+	add_child(camera)
+	camera.make_current()
+
+
+func _neon_material(color: Color, energy: float) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = color
+	if energy > 0.0:
+		mat.emission_enabled = true
+		mat.emission = Color(color, 1.0)
+		mat.emission_energy_multiplier = energy
+	return mat
+
+
+# --- Interface ----------------------------------------------------------
+
+func _make_ui() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	var ui := Control.new()
+	ui.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(ui)
+
+	# Vue 3D, à gauche
+	level_label = _label("", 11, Color("8fd9ea"))
+	level_label.position = Vector2(16, 12)
+	ui.add_child(level_label)
+	countdown_label = _label("", 96, ORANGE)
+	countdown_label.anchor_right = VIEW_SHARE
+	countdown_label.anchor_bottom = 0.6
+	countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	ui.add_child(countdown_label)
+	_add_turn_button(ui, 0.0, 20.0, 1.0, turn_left)
+	_add_turn_button(ui, VIEW_SHARE, -96.0, -1.0, turn_right)
+
+	# Carte, en haut à droite
+	var map_box := _side_panel(ui, 0.0, 0.5, "CARTE")
+	map_view = MapView.new()
+	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	map_box.add_child(map_view)
+
+	# Infos, en bas à droite
+	var info_box := _side_panel(ui, 0.5, 1.0, "INFOS")
+	var row := HBoxContainer.new()
+	info_box.add_child(row)
+	speed_label = _add_info(row, "Vitesse", ORANGE)
+	chrono_label = _add_info(row, "Chrono", TEXT)
+	var row2 := HBoxContainer.new()
+	info_box.add_child(row2)
+	var bonus_box := VBoxContainer.new()
+	bonus_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row2.add_child(bonus_box)
+	bonus_box.add_child(_label("Bonus", 11, MUTED))
+	var slots := HBoxContainer.new()
+	slots.add_theme_constant_override("separation", 8)
+	bonus_box.add_child(slots)
+	record_label = _add_info(row2, "Record", GREEN)
+	for i in 2:
+		var slot := _label("vide", 10, MUTED)
+		slot.custom_minimum_size = Vector2(44, 44)
+		slot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		slot.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		slot.add_theme_stylebox_override("normal", _style(Color.TRANSPARENT, Color("2f6a7c"), 1, 8))
+		slots.add_child(slot)
+
+	# Écran par-dessus le jeu : accueil, game over, victoire
+	overlay = ColorRect.new()
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ui.add_child(overlay)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+	overlay_box = VBoxContainer.new()
+	overlay_box.add_theme_constant_override("separation", 10)
+	center.add_child(overlay_box)
+
+
+func _side_panel(ui: Control, top: float, bottom: float, title: String) -> VBoxContainer:
+	var panel := PanelContainer.new()
+	panel.anchor_left = VIEW_SHARE
+	panel.anchor_right = 1.0
+	panel.anchor_top = top
+	panel.anchor_bottom = bottom
+	var style := _style(PANEL, BORDER, 1, 0)
+	style.set_content_margin_all(12)
+	panel.add_theme_stylebox_override("panel", style)
+	ui.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	panel.add_child(box)
+	box.add_child(_label(title, 11, Color("8fd9ea")))
+	return box
+
+
+func _add_info(row: HBoxContainer, title: String, color: Color) -> Label:
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 0)
+	row.add_child(box)
+	box.add_child(_label(title, 11, MUTED))
+	var value := _label("", 18, color)
+	box.add_child(value)
+	return value
+
+
+func _add_turn_button(ui: Control, anchor: float, x: float, side: float, action: Callable) -> void:
+	var button := Button.new()
+	button.focus_mode = Control.FOCUS_NONE
+	button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	button.anchor_left = anchor
+	button.anchor_right = anchor
+	button.anchor_top = 1.0
+	button.anchor_bottom = 1.0
+	button.offset_left = x
+	button.offset_right = x + 76
+	button.offset_top = -96
+	button.offset_bottom = -20
+	_style_button(button, Color(0.016, 0.08, 0.11, 0.7), CYAN, 38)
+	button.pressed.connect(action)
+	ui.add_child(button)
+	var arrow := Line2D.new()
+	arrow.points = PackedVector2Array([Vector2(5 * side, -10), Vector2(-5 * side, 0), Vector2(5 * side, 10)])
+	arrow.width = 3.5
+	arrow.default_color = CYAN
+	arrow.position = Vector2(38, 38)
+	button.add_child(arrow)
+
+
+func _show_overlay(title: String, color: Color, message: String, dim: float) -> void:
+	for child in overlay_box.get_children():
+		overlay_box.remove_child(child)
+		child.queue_free()
+	overlay.color = Color(0.008, 0.016, 0.04, dim)
+	_add_message(title, 44, color, 6)
+	_add_message(message, 15, TEXT)
+	overlay.show()
+
+
+func _add_message(text: String, font_size: int, color: Color, spacing := 0) -> void:
+	var label := _label(text, font_size, color, spacing)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	overlay_box.add_child(label)
+
+
+## Les 10 niveaux sur deux lignes, avec le record de chacun.
+func _add_level_grid() -> void:
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	overlay_box.add_child(grid)
+	level_buttons.clear()
+	for i in range(1, Maze.LEVELS.size() + 1):
+		var button := Button.new()
+		var info := _format_time(records[i]) if records.has(i) else "--"
+		if not is_unlocked(i):
+			info = "verrouillé"
+			button.disabled = true
+			button.focus_mode = Control.FOCUS_NONE
+		button.text = "%d\n%s" % [i, info]
+		button.custom_minimum_size = Vector2(88, 48)
+		button.add_theme_font_size_override("font_size", 13)
+		button.pressed.connect(_select_level.bind(i))
+		grid.add_child(button)
+		level_buttons.append(button)
+
+
+func _select_level(number: int) -> void:
+	if not is_unlocked(number):
+		return
+	if number != level:
+		load_level(number)
+	for i in level_buttons.size():
+		var color := ORANGE if i + 1 == level else (GREEN if records.has(i + 1) else MUTED)
+		_style_button(level_buttons[i], Color(color, 0.2 if i + 1 == level else 0.05), color, 8)
+	start_button.text = "START GAME : NIVEAU %d" % level
+	start_button.grab_focus()
+
+
+func _add_mode_card(text: String) -> void:
+	var card := _label(text, 16, ORANGE)
+	card.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var style := _style(Color(ORANGE, 0.1), ORANGE, 1, 8)
+	style.set_content_margin_all(6)
+	card.add_theme_stylebox_override("normal", style)
+	overlay_box.add_child(card)
+
+
+func _add_end_buttons() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	overlay_box.add_child(row)
+	var buttons: Array[Button] = []
+	if state == State.WON and level < Maze.LEVELS.size():
+		buttons.append(_add_button("NIVEAU SUIVANT", next_level))
+	buttons.append(_add_button("REJOUER", start_game))
+	buttons.append(_add_button("MENU", show_menu))
+	for button in buttons:
+		button.reparent(row)
+	buttons[0].grab_focus()
+
+
+func _add_button(text: String, action: Callable) -> Button:
+	var button := Button.new()
+	button.text = text
+	button.custom_minimum_size = Vector2(190, 46)
+	button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	button.add_theme_font_size_override("font_size", 16)
+	_style_button(button, Color("04141c"), CYAN, 10)
+	button.pressed.connect(action)
+	overlay_box.add_child(button)
+	return button
+
+
+func _style_button(button: Button, fill: Color, color: Color, radius: int) -> void:
+	for key: String in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
+		button.add_theme_color_override(key, color)
+	button.add_theme_stylebox_override("normal", _style(fill, color, 1, radius))
+	button.add_theme_color_override("font_disabled_color", Color(MUTED, 0.45))
+	button.add_theme_stylebox_override("disabled", _style(Color(PANEL, 0.6), BORDER, 1, radius))
+	button.add_theme_stylebox_override("hover", _style(fill.lerp(color, 0.15), color, 1, radius))
+	button.add_theme_stylebox_override("pressed", _style(fill.lerp(color, 0.35), color, 2, radius))
+	button.add_theme_stylebox_override("focus", _style(Color(color, 0.12), color, 3, radius))
+
+
+func _style(fill: Color, border: Color, width: int, radius: int) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = fill
+	style.border_color = border
+	style.set_border_width_all(width)
+	style.set_corner_radius_all(radius)
+	return style
+
+
+func _label(text: String, font_size: int, color: Color, spacing := 1) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", color)
+	var font := FontVariation.new()
+	font.base_font = ThemeDB.fallback_font
+	font.spacing_glyph = spacing
+	label.add_theme_font_override("font", font)
+	return label
+
+
+func _update_infos() -> void:
+	speed_label.text = "%d km/h" % roundi(speed * KMH_PER_UNIT)
+	chrono_label.text = _format_time(elapsed)
+	# Le chrono passe au rouge dès que le record n'est plus battable
+	var beaten: bool = elapsed > records.get(level, INF)
+	chrono_label.add_theme_color_override("font_color", RED if beaten else TEXT)
+	record_label.text = _format_time(records[level]) if records.has(level) else "--"
+
+
+func _format_time(seconds: float) -> String:
+	var cents := int(seconds * 100.0)
+	return "%02d:%02d.%02d" % [cents / 6000, cents / 100 % 60, cents % 100]

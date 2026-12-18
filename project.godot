@@ -1,0 +1,24 @@
+; Projet Godot 4 : Tlight (étape 3 : 10 niveaux et records)
+
+config_version=5
+
+[application]
+
+config/name="Tlight"
+config/icon="res://icon.png"
+run/main_scene="res://main.tscn"
+
+[display]
+
+window/size/viewport_width=844
+window/size/viewport_height=390
+window/size/window_width_override=1266
+window/size/window_height_override=585
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=0
+
+[rendering]
+
+renderer/rendering_method="mobile"
+textures/vram_compression/import_etc2_astc=true

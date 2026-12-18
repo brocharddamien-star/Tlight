@@ -1,0 +1,11 @@
+# On ne versionne que le jeu : ni Godot, ni les archives, ni l'ancienne version
+/*
+!/.gitignore
+!/codemagic.yaml
+!/export_presets.cfg
+!/project.godot
+!/icon.png
+!/icon.png.import
+!/main.tscn
+!/*.gd
+!/*.gd.uid

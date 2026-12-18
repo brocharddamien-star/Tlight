@@ -1,0 +1,65 @@
+workflows:
+  ios-workflow:
+    name: Tlight iOS (TestFlight)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.damien.tlight
+      groups:
+        # Doit contenir APP_STORE_CONNECT_PRIVATE_KEY,
+        # APP_STORE_CONNECT_KEY_IDENTIFIER et APP_STORE_CONNECT_ISSUER_ID
+        - app_store_credentials
+      vars:
+        GODOT_VERSION: "4.8"
+        GODOT_SHA512: 3df1db4f3b3ecfaf9d759166e3129881a3cf88e3c2ad9190cbd6d7831c42826aa13aa468e71d83c27368c6fabd0f5689b6902ce3ce350e60a04ac081ae8991b5
+        TEMPLATES_SHA512: 1a9f118018565249d83751c9278940b08c1c00bf5c02951a55741a122cefed497fe7178832ec3818b3887f7adab03b0e4f07b0526080325292d2a08679f7e307
+    cache:
+      cache_paths:
+        - $HOME/godot
+        - $HOME/Library/Application Support/Godot/export_templates
+    scripts:
+      - name: Installer Godot et son modèle iOS
+        script: |
+          set -e
+          URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          TEMPLATES="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          if [ ! -x "$HOME/godot/Godot.app/Contents/MacOS/Godot" ]; then
+            curl -fL --retry 3 -o /tmp/godot.zip "$URL/Godot_v${GODOT_VERSION}-stable_macos.arm64.zip"
+            echo "$GODOT_SHA512  /tmp/godot.zip" | shasum -a 512 -c -
+            mkdir -p "$HOME/godot"
+            unzip -q -o /tmp/godot.zip -d "$HOME/godot"
+          fi
+          if [ ! -f "$TEMPLATES/ios.zip" ]; then
+            curl -fL --retry 3 -o /tmp/templates.tpz "$URL/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+            echo "$TEMPLATES_SHA512  /tmp/templates.tpz" | shasum -a 512 -c -
+            mkdir -p "$TEMPLATES"
+            unzip -q -o -j /tmp/templates.tpz templates/ios.zip templates/version.txt -d "$TEMPLATES"
+          fi
+      - name: Générer le projet Xcode
+        script: |
+          set -e
+          GODOT="$HOME/godot/Godot.app/Contents/MacOS/Godot"
+          # TestFlight exige un numéro de build différent à chaque envoi
+          perl -pi -e 's/^application\/version=.*/application\/version="$ENV{PROJECT_BUILD_NUMBER}"/' export_presets.cfg
+          mkdir -p build
+          "$GODOT" --headless --path . --import
+          "$GODOT" --headless --path . --export-release iOS build/Tlight.ipa
+          test -d build/Tlight.xcodeproj
+      - name: Appliquer la signature
+        script: xcode-project use-profiles --project build/Tlight.xcodeproj
+      - name: Compiler l'application
+        script: xcode-project build-ipa --project build/Tlight.xcodeproj --scheme Tlight
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        api_key: $APP_STORE_CONNECT_PRIVATE_KEY
+        key_id: $APP_STORE_CONNECT_KEY_IDENTIFIER
+        issuer_id: $APP_STORE_CONNECT_ISSUER_ID
+        # false : le build arrive dans TestFlight pour les testeurs internes.
+        # true : il est aussi soumis à Apple pour des testeurs externes.
+        submit_to_testflight: false
