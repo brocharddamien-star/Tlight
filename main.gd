@@ -1,12 +1,25 @@
 extends Node3D
-## Tlight, mode labyrinthe : 10 niveaux. Sortir du labyrinthe sans toucher
-## ni les murs, ni son propre mur de lumière, avant que la moto n'aille trop vite.
+## Tlight, deux modes :
+## - labyrinthe : 10 niveaux. Sortir du labyrinthe sans toucher ni les murs,
+##   ni son propre mur de lumière, avant que la moto n'aille trop vite ;
+## - survie : un couloir sans fin et sans embranchement, de plus en plus vite.
+##   Tenir le plus longtemps possible. Pas de carte.
 ## Flèches gauche / droite (ou boutons à l'écran) = quart de tour.
 
 const Maze := preload("res://maze.gd")
 const MapView := preload("res://map_view.gd")
+const Corridor := preload("res://corridor.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
+enum Mode { LABYRINTH, SURVIVAL }
+
+# Mode survie : vitesse de départ, et durée qui joue le rôle du « chemin idéal »
+# dans speed_at (x2,3 après 30 s, x4,6 après 60 s).
+const SURVIVAL_SPEED := 10.0
+const SURVIVAL_RAMP := 30.0
+const CORRIDOR_BEHIND := 3   # cases de couloir gardées derrière la moto
+const CORRIDOR_AHEAD := 25   # cases de couloir construites devant elle
+const FLOOR_SIZE := 800.0    # sol du mode survie, qui suit la moto
 
 # Accélération : r = temps écoulé / temps du chemin idéal à la vitesse de départ.
 # vitesse = départ * (1 + ACCEL_A * r + ACCEL_B * r²) : x2,3 pour r = 1,
@@ -44,8 +57,15 @@ const PANEL := Color("050b10")
 const BORDER := Color("12303d")
 
 var state := State.MENU
+var mode := Mode.LABYRINTH
 var level := 1
 var maze: Maze
+var corridor: Corridor
+var corridor_index := 0            # rang de la case du couloir où est la moto
+var corridor_root: Node3D          # murs du morceau de couloir affiché
+var endless_floor: Node3D
+var base_speed := 10.0
+var distance := 0.0
 var elapsed := 0.0
 var countdown := 0.0
 var speed := 0.0
@@ -53,6 +73,7 @@ var ideal_time := 1.0              # chemin idéal parcouru à la vitesse de dé
 
 var records_path := "user://records.cfg"
 var records := {}                  # niveau -> meilleur temps en secondes
+var survival_record := 0.0         # plus longue survie, en secondes
 
 var bike: Node3D
 var camera: Camera3D
@@ -67,6 +88,8 @@ var trail_root: Node3D
 var trail_material: StandardMaterial3D
 
 var map_view: MapView
+var map_panel: Control
+var info_panel: Control
 var level_label: Label
 var countdown_label: Label
 var record_label: Label
@@ -76,6 +99,7 @@ var overlay: ColorRect
 var overlay_box: VBoxContainer
 var level_buttons: Array[Button] = []
 var start_button: Button
+var mode_buttons: Array[Button] = []
 
 
 func _ready() -> void:
@@ -116,18 +140,41 @@ func _physics_process(delta: float) -> void:
 # --- Déroulement de la partie -------------------------------------------
 
 func show_menu() -> void:
-	load_level(level)
+	if mode == Mode.SURVIVAL:
+		load_survival()
+	else:
+		load_level(level)
 	state = State.MENU
-	_show_overlay("TLIGHT", CYAN, "Trouve la sortie vite : la moto accélère sans arrêt !", 0.85)
-	_add_mode_card("MODE LABYRINTHE")
-	_add_level_grid()
+	var subtitle := "Trouve la sortie vite : la moto accélère sans arrêt !"
+	if mode == Mode.SURVIVAL:
+		subtitle = "Un couloir sans fin, de plus en plus vite. Tiens le plus longtemps possible !"
+	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
+	_add_mode_tabs()
+	if mode == Mode.LABYRINTH:
+		_add_level_grid()
+	else:
+		var best := _format_time(survival_record) if survival_record > 0.0 else "--"
+		_add_message("Record : %s" % best, 18, GREEN)
 	start_button = _add_button("", start_game)
 	start_button.custom_minimum_size.x = 260
-	_select_level(level)
+	if mode == Mode.LABYRINTH:
+		_select_level(level)
+	else:
+		start_button.text = "START GAME : SURVIE"
+		start_button.grab_focus()
+
+
+func _select_mode(new_mode: Mode) -> void:
+	if new_mode != mode:
+		mode = new_mode
+		show_menu()
 
 
 func start_game() -> void:
-	_reset()
+	if mode == Mode.SURVIVAL:
+		load_survival()   # un nouveau couloir à chaque partie
+	else:
+		_reset()
 	overlay.hide()
 	countdown = COUNTDOWN
 	countdown_label.text = str(ceili(countdown))
@@ -143,28 +190,55 @@ func next_level() -> void:
 func load_level(number: int) -> void:
 	level = number
 	maze = Maze.new(level)
-	ideal_time = (maze.solution.size() - 1) * CELL / maze.base_speed
+	base_speed = maze.base_speed
+	ideal_time = (maze.solution.size() - 1) * CELL / base_speed
+	_new_level_root()
+	_make_floor()
+	wall_rects.clear()
+	_make_walls(maze.walls, level_root)
+	_make_exit()
+	map_view.maze = maze
+	level_label.text = "LABYRINTHE %d / %d" % [level, Maze.LEVELS.size()]
+	_show_map(true)
+	_reset()
+
+
+## Mode survie : un couloir tout neuf, construit au fur et à mesure.
+func load_survival() -> void:
+	corridor = Corridor.new()
+	base_speed = SURVIVAL_SPEED
+	ideal_time = SURVIVAL_RAMP
+	_new_level_root()
+	_make_endless_floor()
+	corridor_root = null
+	level_label.text = "SURVIE"
+	_show_map(false)
+	_reset()
+
+
+func _new_level_root() -> void:
 	if level_root:
 		level_root.queue_free()
 	level_root = Node3D.new()
 	add_child(level_root)
-	_make_floor()
-	_make_walls()
-	_make_exit()
-	map_view.maze = maze
-	level_label.text = "LABYRINTHE %d / %d" % [level, Maze.LEVELS.size()]
-	_reset()
+
+
+## Pas de carte en survie : le panneau d'infos prend toute la colonne de droite.
+func _show_map(visible_map: bool) -> void:
+	map_panel.visible = visible_map
+	info_panel.anchor_top = 0.5 if visible_map else 0.0
 
 
 ## Vitesse après un certain temps de jeu : elle monte de plus en plus vite.
 func speed_at(time: float) -> float:
 	var ratio := time / ideal_time
-	return minf(maze.base_speed * (1.0 + ACCEL_A * ratio + ACCEL_B * ratio * ratio), MAX_SPEED)
+	return minf(base_speed * (1.0 + ACCEL_A * ratio + ACCEL_B * ratio * ratio), MAX_SPEED)
 
 
 func step(delta: float) -> void:
 	elapsed += delta
 	speed = speed_at(elapsed)
+	distance += speed * delta
 
 	# À grande vitesse, on avance en plusieurs fois pour ne traverser aucun mur
 	var moves := ceili(speed * delta / MAX_MOVE)
@@ -174,18 +248,37 @@ func step(delta: float) -> void:
 		if cause != "":
 			_lose(cause)
 			break
-		if maze.exit_rect.has_point(_flat(bike.position) / CELL):
+		if mode == Mode.LABYRINTH and maze.exit_rect.has_point(_flat(bike.position) / CELL):
 			_win()
+			break
+		if mode == Mode.SURVIVAL and not _follow_corridor():
+			_lose("Demi-tour interdit : le couloir ne va que vers l'avant.")
 			break
 	_erase_old_trail(delta)
 	_update_trail()
-	_discover()
+	if mode == Mode.LABYRINTH:
+		_discover()
+	else:
+		_follow_floor()
 	_update_infos()
 
 
 func _lose(cause: String) -> void:
 	state = State.LOST
-	_show_overlay("GAME OVER", RED, cause, 0.75)
+	if mode == Mode.LABYRINTH:
+		_show_overlay("GAME OVER", RED, cause, 0.75)
+		_add_end_buttons()
+		return
+	var message := "%s\nTu as tenu %s, sur %s, jusqu'à %d km/h." % [cause, _format_time(elapsed),
+			_format_distance(distance), roundi(speed * KMH_PER_UNIT)]
+	_show_overlay("GAME OVER", RED, message, 0.75)
+	if elapsed > survival_record:
+		var old := "" if survival_record == 0.0 else "   (ancien : %s)" % _format_time(survival_record)
+		survival_record = elapsed
+		_save_records()
+		_add_message("NOUVEAU RECORD !" + old, 18, ORANGE)
+	else:
+		_add_message("Record : %s   (%.2f s)" % [_format_time(survival_record), elapsed - survival_record], 15, MUTED)
 	_add_end_buttons()
 
 
@@ -215,12 +308,15 @@ func _load_records() -> void:
 	for i in range(1, Maze.LEVELS.size() + 1):
 		if file.has_section_key("labyrinthe", "niveau_%d" % i):
 			records[i] = file.get_value("labyrinthe", "niveau_%d" % i)
+	survival_record = file.get_value("survie", "record", 0.0)
 
 
 func _save_records() -> void:
 	var file := ConfigFile.new()
 	for i: int in records:
 		file.set_value("labyrinthe", "niveau_%d" % i, records[i])
+	if survival_record > 0.0:
+		file.set_value("survie", "record", survival_record)
 	if file.save(records_path) != OK:
 		push_warning("Impossible d'enregistrer les records")
 
@@ -258,10 +354,18 @@ func _turn(angle: float) -> void:
 
 func _reset() -> void:
 	elapsed = 0.0
-	speed = maze.base_speed
+	distance = 0.0
+	speed = base_speed
 	countdown_label.hide()
-	bike.position = Vector3(maze.start.x * CELL, 0, maze.start.y * CELL)
-	direction = Vector3(maze.start_dir.x, 0, maze.start_dir.y)
+	if mode == Mode.SURVIVAL:
+		bike.position = Vector3(0.5 * CELL, 0, 0.5 * CELL)
+		direction = Vector3.FORWARD
+		corridor_index = 0
+		_build_corridor()
+		_follow_floor()
+	else:
+		bike.position = Vector3(maze.start.x * CELL, 0, maze.start.y * CELL)
+		direction = Vector3(maze.start_dir.x, 0, maze.start_dir.y)
 	cam_yaw = Vector3.FORWARD.signed_angle_to(direction, Vector3.UP)
 	bike.rotation = Vector3(0, cam_yaw, 0)
 	for mesh in trail_meshes:
@@ -304,6 +408,8 @@ func _update_trail() -> void:
 	if trail_points.size() > 1:
 		_stretch_trail(0, trail_points[1])
 	_stretch_trail(trail_points.size() - 1, _flat(bike.position))
+	if mode == Mode.SURVIVAL:
+		return
 
 	var path := PackedVector2Array()
 	for p in trail_points:
@@ -341,6 +447,8 @@ func _collision() -> String:
 
 	for rect in wall_rects:
 		if rect.intersects(front):
+			if mode == Mode.SURVIVAL:
+				return "Tu as percuté un mur du couloir."
 			return "Tu as percuté un mur du labyrinthe."
 
 	# Les deux derniers pans partent de la moto : elle ne peut pas les percuter.
@@ -426,11 +534,11 @@ func _make_floor() -> void:
 	level_root.add_child(lines)
 
 
-func _make_walls() -> void:
-	wall_rects.clear()
+## Construit des murs (en cases) sous `parent` et les ajoute à wall_rects.
+func _make_walls(walls: Array[Vector4], parent: Node3D) -> void:
 	var fills: Array[AABB] = []
 	var edges: Array[AABB] = []
-	for w in maze.walls:
+	for w in walls:
 		var a := Vector2(w.x, w.y) * CELL
 		var b := Vector2(w.z, w.w) * CELL
 		var rect := _segment_rect(a, b, WALL_HALF)
@@ -441,8 +549,64 @@ func _make_walls() -> void:
 		edges.append(_box(rect.grow(0.03), 0.0, 0.12))
 		for p: Vector2 in [a, b]:
 			edges.append(_box(Rect2(p, Vector2.ZERO).grow(WALL_HALF + 0.03), 0.0, WALL_HEIGHT))
-	_add_boxes(fills, _neon_material(Color("061a24"), 0.0))
-	_add_boxes(edges, _neon_material(CYAN, 1.0))
+	_add_boxes(fills, _neon_material(Color("061a24"), 0.0), parent)
+	_add_boxes(edges, _neon_material(CYAN, 1.0), parent)
+
+
+# --- Couloir du mode survie ---------------------------------------------
+
+## Quand la moto entre dans une nouvelle case, le couloir avance avec elle.
+## Renvoie false si elle est revenue en arrière (après un demi-tour).
+func _follow_corridor() -> bool:
+	var cell := Vector2i((_flat(bike.position) / CELL).floor())
+	var i: int = corridor.index.get(cell, -1)
+	if i < corridor_index:
+		return false
+	if i > corridor_index:
+		corridor_index = i
+		_build_corridor()
+	return true
+
+
+## Reconstruit les murs autour de la moto : quelques cases derrière, beaucoup devant.
+func _build_corridor() -> void:
+	if corridor_root:
+		corridor_root.queue_free()
+	corridor_root = Node3D.new()
+	level_root.add_child(corridor_root)
+	wall_rects.clear()
+	var walls := corridor.walls_between(corridor_index - CORRIDOR_BEHIND, corridor_index + CORRIDOR_AHEAD)
+	_make_walls(walls, corridor_root)
+
+
+## Sol quadrillé qui suit la moto, recalé sur le quadrillage pour paraître immobile.
+func _make_endless_floor() -> void:
+	endless_floor = Node3D.new()
+	level_root.add_child(endless_floor)
+	var half := FLOOR_SIZE / 2.0
+	var ground := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(FLOOR_SIZE, FLOOR_SIZE)
+	ground.mesh = plane
+	ground.material_override = _neon_material(Color("030d14"), 0.0)
+	endless_floor.add_child(ground)
+
+	var im := ImmediateMesh.new()
+	im.surface_begin(Mesh.PRIMITIVE_LINES, _neon_material(Color("1c6f86"), 0.0))
+	for i in range(int(FLOOR_SIZE / GRID_STEP) + 1):
+		var t := -half + i * GRID_STEP
+		im.surface_add_vertex(Vector3(t, 0.02, -half))
+		im.surface_add_vertex(Vector3(t, 0.02, half))
+		im.surface_add_vertex(Vector3(-half, 0.02, t))
+		im.surface_add_vertex(Vector3(half, 0.02, t))
+	im.surface_end()
+	var lines := MeshInstance3D.new()
+	lines.mesh = im
+	endless_floor.add_child(lines)
+
+
+func _follow_floor() -> void:
+	endless_floor.position = Vector3(snappedf(bike.position.x, GRID_STEP), 0, snappedf(bike.position.z, GRID_STEP))
 
 
 func _make_exit() -> void:
@@ -465,7 +629,7 @@ func _box(rect: Rect2, bottom: float, height: float) -> AABB:
 
 
 ## Dessine toutes les boîtes d'un coup, pour rester fluide sur les grands niveaux.
-func _add_boxes(boxes: Array[AABB], mat: Material) -> void:
+func _add_boxes(boxes: Array[AABB], mat: Material, parent: Node3D = null) -> void:
 	var multi := MultiMesh.new()
 	multi.transform_format = MultiMesh.TRANSFORM_3D
 	multi.mesh = BoxMesh.new()
@@ -475,7 +639,7 @@ func _add_boxes(boxes: Array[AABB], mat: Material) -> void:
 	var node := MultiMeshInstance3D.new()
 	node.multimesh = multi
 	node.material_override = mat
-	level_root.add_child(node)
+	(parent if parent else level_root).add_child(node)
 
 
 func _make_bike() -> void:
@@ -551,12 +715,14 @@ func _make_ui() -> void:
 
 	# Carte, en haut à droite
 	var map_box := _side_panel(ui, 0.0, 0.5, "CARTE")
+	map_panel = map_box.get_parent()
 	map_view = MapView.new()
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_box.add_child(map_view)
 
 	# Infos, en bas à droite
 	var info_box := _side_panel(ui, 0.5, 1.0, "INFOS")
+	info_panel = info_box.get_parent()
 	var row := HBoxContainer.new()
 	info_box.add_child(row)
 	speed_label = _add_info(row, "Vitesse", ORANGE)
@@ -692,14 +858,23 @@ func _select_level(number: int) -> void:
 	start_button.grab_focus()
 
 
-func _add_mode_card(text: String) -> void:
-	var card := _label(text, 16, ORANGE)
-	card.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	card.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	var style := _style(Color(ORANGE, 0.1), ORANGE, 1, 8)
-	style.set_content_margin_all(6)
-	card.add_theme_stylebox_override("normal", style)
-	overlay_box.add_child(card)
+## Les deux modes côte à côte ; celui qui est choisi est en orange.
+func _add_mode_tabs() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	overlay_box.add_child(row)
+	mode_buttons.clear()
+	for entry: Array in [[Mode.LABYRINTH, "MODE LABYRINTHE"], [Mode.SURVIVAL, "MODE SURVIE"]]:
+		var button := Button.new()
+		button.text = entry[1]
+		button.custom_minimum_size = Vector2(190, 36)
+		button.add_theme_font_size_override("font_size", 15)
+		var color := ORANGE if entry[0] == mode else MUTED
+		_style_button(button, Color(color, 0.15 if entry[0] == mode else 0.03), color, 8)
+		button.pressed.connect(_select_mode.bind(entry[0]))
+		row.add_child(button)
+		mode_buttons.append(button)
 
 
 func _add_end_buttons() -> void:
@@ -708,7 +883,7 @@ func _add_end_buttons() -> void:
 	row.add_theme_constant_override("separation", 12)
 	overlay_box.add_child(row)
 	var buttons: Array[Button] = []
-	if state == State.WON and level < Maze.LEVELS.size():
+	if state == State.WON and mode == Mode.LABYRINTH and level < Maze.LEVELS.size():
 		buttons.append(_add_button("NIVEAU SUIVANT", next_level))
 	buttons.append(_add_button("REJOUER", start_game))
 	buttons.append(_add_button("MENU", show_menu))
@@ -764,10 +939,24 @@ func _label(text: String, font_size: int, color: Color, spacing := 1) -> Label:
 func _update_infos() -> void:
 	speed_label.text = "%d km/h" % roundi(speed * KMH_PER_UNIT)
 	chrono_label.text = _format_time(elapsed)
+	if mode == Mode.SURVIVAL:
+		# En survie, le chrono passe au vert quand on bat son record
+		var better := survival_record > 0.0 and elapsed > survival_record
+		chrono_label.add_theme_color_override("font_color", GREEN if better else TEXT)
+		record_label.text = _format_time(survival_record) if survival_record > 0.0 else "--"
+		return
 	# Le chrono passe au rouge dès que le record n'est plus battable
 	var beaten: bool = elapsed > records.get(level, INF)
 	chrono_label.add_theme_color_override("font_color", RED if beaten else TEXT)
 	record_label.text = _format_time(records[level]) if records.has(level) else "--"
+
+
+## Distance parcourue, avec la même échelle que l'affichage de la vitesse.
+func _format_distance(units: float) -> String:
+	var meters := units * KMH_PER_UNIT / 3.6
+	if meters < 1000.0:
+		return "%d m" % roundi(meters)
+	return "%.2f km" % (meters / 1000.0)
 
 
 func _format_time(seconds: float) -> String:
