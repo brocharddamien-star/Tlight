@@ -48,6 +48,7 @@ const CAM_DISTANCE := 7.0
 const CAM_HEIGHT := 3.0
 const CAM_FOV := 70.0
 const LEVELS_PER_PAGE := 10
+const MAZE_SECTION := "labyrinthe_v2"   # à changer si on modifie les labyrinthes
 const VIEW_SHARE := 2.0 / 3.0   # part de l'écran occupée par la vue 3D
 
 const CYAN := Color("3fe6ff")
@@ -75,6 +76,7 @@ var speed := 0.0
 var ideal_time := 1.0              # chemin idéal parcouru à la vitesse de départ
 
 var records_path := "user://records.cfg"
+var unlocked := 1                  # niveau ouvert même sans record (voir _load_records)
 var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie, en secondes
 var arena_wins := {}               # clé (bots et niveau) -> victoires
@@ -388,8 +390,17 @@ func _load_records() -> void:
 	if file.load(records_path) != OK:
 		return
 	for i in range(1, Maze.LEVELS.size() + 1):
-		if file.has_section_key("labyrinthe", "niveau_%d" % i):
-			records[i] = file.get_value("labyrinthe", "niveau_%d" % i)
+		if file.has_section_key(MAZE_SECTION, "niveau_%d" % i):
+			records[i] = file.get_value(MAZE_SECTION, "niveau_%d" % i)
+	unlocked = file.get_value(MAZE_SECTION, "ouvert", 1)
+	# Anciens labyrinthes : leurs temps ne valent plus, sauf au niveau 1 qui n'a
+	# pas changé, mais les niveaux déjà ouverts le restent.
+	if not file.has_section(MAZE_SECTION) and file.has_section("labyrinthe"):
+		for i in range(1, Maze.LEVELS.size() + 1):
+			if file.has_section_key("labyrinthe", "niveau_%d" % i):
+				unlocked = mini(i + 1, Maze.LEVELS.size())
+		if file.has_section_key("labyrinthe", "niveau_1"):
+			records[1] = file.get_value("labyrinthe", "niveau_1")
 	survival_record = file.get_value("survie", "record", 0.0)
 	if file.has_section("arene"):
 		for key in file.get_section_keys("arene"):
@@ -398,8 +409,9 @@ func _load_records() -> void:
 
 func _save_records() -> void:
 	var file := ConfigFile.new()
+	file.set_value(MAZE_SECTION, "ouvert", unlocked)
 	for i: int in records:
-		file.set_value("labyrinthe", "niveau_%d" % i, records[i])
+		file.set_value(MAZE_SECTION, "niveau_%d" % i, records[i])
 	if survival_record > 0.0:
 		file.set_value("survie", "record", survival_record)
 	for key: String in arena_wins:
@@ -410,11 +422,11 @@ func _save_records() -> void:
 
 ## Un niveau s'ouvre quand le précédent est terminé (donc quand il a un record).
 func is_unlocked(number: int) -> bool:
-	return number == 1 or records.has(number) or records.has(number - 1)
+	return number <= unlocked or records.has(number) or records.has(number - 1)
 
 
 func _first_unbeaten_level() -> int:
-	for i in range(1, Maze.LEVELS.size() + 1):
+	for i in range(unlocked, Maze.LEVELS.size() + 1):
 		if not records.has(i):
 			return i
 	return Maze.LEVELS.size()

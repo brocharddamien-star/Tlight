@@ -1,5 +1,6 @@
 extends Control
-## Carte vue de dessus, vide au départ : elle se remplit avec les cases découvertes.
+## Carte vue de dessus, vide au départ, sauf la sortie, toujours visible :
+## elle se remplit avec les cases découvertes.
 
 const Maze := preload("res://maze.gd")
 const CYAN := Color("3fe6ff")
@@ -40,11 +41,12 @@ func _draw() -> void:
 	draw_rect(frame, Color("03090d"))
 	draw_rect(frame, CYAN, false, 2.0)
 
-	if known_cells.has(Vector2i(maze.exit_rect.position)):
-		var exit_area := Rect2(o + maze.exit_rect.position * s, maze.exit_rect.size * s)
-		draw_rect(exit_area, Color(GREEN, 0.3))
-		draw_string(ThemeDB.fallback_font, Vector2(exit_area.position.x, exit_area.get_center().y + 4),
-				"S", HORIZONTAL_ALIGNMENT_CENTER, exit_area.size.x, 11, GREEN)
+	var exit_area := Rect2(o + maze.exit_rect.position * s, maze.exit_rect.size * s)
+	draw_rect(exit_area, Color(GREEN, 0.45))
+	draw_rect(exit_area, GREEN, false, 1.5)
+	var font_size := clampi(int(s * 0.8), 8, 14)
+	draw_string(ThemeDB.fallback_font, Vector2(exit_area.position.x, exit_area.get_center().y + font_size * 0.36),
+			"S", HORIZONTAL_ALIGNMENT_CENTER, exit_area.size.x, font_size, Color.WHITE)
 
 	for w in known_walls:
 		draw_line(o + Vector2(w.x, w.y) * s, o + Vector2(w.z, w.w) * s, CYAN, 2.0)
