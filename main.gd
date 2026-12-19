@@ -1,6 +1,6 @@
 extends Node3D
 ## Tlight, trois modes :
-## - labyrinthe : 10 niveaux. Sortir du labyrinthe sans toucher ni les murs,
+## - labyrinthe : 30 niveaux. Sortir du labyrinthe sans toucher ni les murs,
 ##   ni son propre mur de lumière, avant que la moto n'aille trop vite ;
 ## - survie : un couloir sans fin et sans embranchement, de plus en plus vite.
 ##   Tenir le plus longtemps possible. Pas de carte ;
@@ -47,6 +47,7 @@ const BIKE_HALF_WIDTH := 0.25
 const CAM_DISTANCE := 7.0
 const CAM_HEIGHT := 3.0
 const CAM_FOV := 70.0
+const LEVELS_PER_PAGE := 10
 const VIEW_SHARE := 2.0 / 3.0   # part de l'écran occupée par la vue 3D
 
 const CYAN := Color("3fe6ff")
@@ -105,6 +106,8 @@ var speed_label: Label
 var overlay: ColorRect
 var overlay_box: VBoxContainer
 var level_buttons: Array[Button] = []
+var level_page := 0                # page affichée dans la grille des niveaux
+var page_buttons: Array[Button] = []   # flèches page précédente / suivante
 var start_button: Button
 var mode_buttons: Array[Button] = []
 
@@ -822,23 +825,7 @@ func _make_ui() -> void:
 	info_box.add_child(row)
 	speed_label = _add_info(row, "Vitesse", ORANGE)
 	chrono_label = _add_info(row, "Chrono", TEXT)
-	var row2 := HBoxContainer.new()
-	info_box.add_child(row2)
-	var bonus_box := VBoxContainer.new()
-	bonus_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row2.add_child(bonus_box)
-	bonus_box.add_child(_label("Bonus", 11, MUTED))
-	var slots := HBoxContainer.new()
-	slots.add_theme_constant_override("separation", 8)
-	bonus_box.add_child(slots)
-	record_label = _add_info(row2, "Record", GREEN)
-	for i in 2:
-		var slot := _label("vide", 10, MUTED)
-		slot.custom_minimum_size = Vector2(44, 44)
-		slot.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		slot.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		slot.add_theme_stylebox_override("normal", _style(Color.TRANSPARENT, Color("2f6a7c"), 1, 8))
-		slots.add_child(slot)
+	record_label = _add_info(info_box, "Record", GREEN)
 
 	# Écran par-dessus le jeu : accueil, game over, victoire
 	overlay = ColorRect.new()
@@ -869,7 +856,7 @@ func _side_panel(ui: Control, top: float, bottom: float, title: String) -> VBoxC
 	return box
 
 
-func _add_info(row: HBoxContainer, title: String, color: Color) -> Label:
+func _add_info(row: BoxContainer, title: String, color: Color) -> Label:
 	var box := VBoxContainer.new()
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_theme_constant_override("separation", 0)
@@ -954,12 +941,19 @@ func _add_message(text: String, font_size: int, color: Color, spacing := 0) -> v
 	overlay_box.add_child(label)
 
 
-## Les 10 niveaux sur deux lignes, avec le record de chacun.
+## Les niveaux, dix par page sur deux lignes, avec le record de chacun.
+## Les flèches de chaque côté changent de page.
 func _add_level_grid() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 10)
+	overlay_box.add_child(row)
+	page_buttons.clear()
+	page_buttons.append(_add_page_button(row, "<", -1))
 	var grid := GridContainer.new()
 	grid.columns = 5
-	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	overlay_box.add_child(grid)
+	row.add_child(grid)
+	page_buttons.append(_add_page_button(row, ">", 1))
 	level_buttons.clear()
 	for i in range(1, Maze.LEVELS.size() + 1):
 		var button := Button.new()
@@ -974,6 +968,28 @@ func _add_level_grid() -> void:
 		button.pressed.connect(_select_level.bind(i))
 		grid.add_child(button)
 		level_buttons.append(button)
+	_show_level_page((level - 1) / LEVELS_PER_PAGE)
+
+
+func _add_page_button(row: HBoxContainer, text: String, move: int) -> Button:
+	var button := Button.new()
+	button.text = text
+	button.custom_minimum_size = Vector2(52, 0)
+	button.focus_mode = Control.FOCUS_NONE
+	button.add_theme_font_size_override("font_size", 24)
+	_style_button(button, Color("04141c"), CYAN, 8)
+	button.pressed.connect(func() -> void: _show_level_page(level_page + move))
+	row.add_child(button)
+	return button
+
+
+func _show_level_page(page: int) -> void:
+	var last := (Maze.LEVELS.size() - 1) / LEVELS_PER_PAGE
+	level_page = clampi(page, 0, last)
+	for i in level_buttons.size():
+		level_buttons[i].visible = i / LEVELS_PER_PAGE == level_page
+	page_buttons[0].disabled = level_page == 0
+	page_buttons[1].disabled = level_page == last
 
 
 func _select_level(number: int) -> void:

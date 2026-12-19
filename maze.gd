@@ -1,5 +1,5 @@
 extends RefCounted
-## Les labyrinthes des 10 niveaux.
+## Les labyrinthes des 30 niveaux.
 ## Unité : la case. x va vers la droite, y vers le bas de la carte.
 ## Le niveau 1 est dessiné à la main ; les autres sont générés à partir d'une
 ## graine fixe : un niveau est donc toujours identique, et les records comparables.
@@ -16,6 +16,26 @@ const LEVELS := [
 	[14, 8, 8, 13.5],
 	[16, 9, 129, 14.0],
 	[18, 10, 28, 14.5],
+	[18, 10, 311, 14.7],
+	[19, 10, 229, 14.9],
+	[19, 10, 245, 15.1],
+	[19, 11, 280, 15.3],
+	[20, 11, 245, 15.5],
+	[20, 11, 310, 15.7],
+	[21, 11, 312, 15.9],
+	[21, 12, 312, 16.1],
+	[21, 12, 214, 16.3],
+	[22, 12, 214, 16.5],
+	[22, 12, 295, 16.7],
+	[23, 12, 252, 16.9],
+	[23, 13, 294, 17.1],
+	[23, 13, 210, 17.3],
+	[24, 13, 322, 17.5],
+	[24, 13, 331, 17.7],
+	[25, 13, 255, 17.9],
+	[25, 14, 253, 18.1],
+	[26, 14, 302, 18.3],
+	[27, 14, 302, 18.5],
 ]
 
 const LEVEL_1_WALLS: Array[Vector4] = [
