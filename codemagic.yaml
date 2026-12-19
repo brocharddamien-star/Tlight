@@ -68,9 +68,11 @@ workflows:
     publishing:
       app_store_connect:
         auth: integration
-        # false : le build arrive dans TestFlight pour les testeurs internes.
-        # true : il est aussi soumis à Apple pour des testeurs externes.
-        submit_to_testflight: false
+        # true : chaque build est soumis à la vérification bêta d'Apple,
+        # puis envoyé automatiquement au groupe externe ci-dessous.
+        submit_to_testflight: true
+        beta_groups:
+          - friends
 
   android-workflow:
     name: Tlight Android (APK)
