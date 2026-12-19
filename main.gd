@@ -260,8 +260,7 @@ func _set_arena_layout(on: bool) -> void:
 	info_panel.visible = not on
 	var right := 1.0 if on else VIEW_SHARE
 	countdown_label.anchor_right = right
-	turn_buttons[1].anchor_left = right
-	turn_buttons[1].anchor_right = right
+	_place_turn_zones(right)
 
 
 ## Pas de carte en survie : le panneau d'infos prend toute la colonne de droite.
@@ -805,8 +804,9 @@ func _make_ui() -> void:
 	countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	ui.add_child(countdown_label)
-	turn_buttons.append(_add_turn_button(ui, 0.0, 20.0, 1.0, turn_left))
-	turn_buttons.append(_add_turn_button(ui, VIEW_SHARE, -96.0, -1.0, turn_right))
+	turn_buttons.append(_add_turn_button(ui, true, turn_left))
+	turn_buttons.append(_add_turn_button(ui, false, turn_right))
+	_place_turn_zones(VIEW_SHARE)
 
 	# Carte, en haut à droite
 	var map_box := _side_panel(ui, 0.0, 0.5, "CARTE")
@@ -880,28 +880,62 @@ func _add_info(row: HBoxContainer, title: String, color: Color) -> Label:
 	return value
 
 
-func _add_turn_button(ui: Control, anchor: float, x: float, side: float, action: Callable) -> Button:
-	var button := Button.new()
-	button.focus_mode = Control.FOCUS_NONE
-	button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
-	button.anchor_left = anchor
-	button.anchor_right = anchor
-	button.anchor_top = 1.0
-	button.anchor_bottom = 1.0
-	button.offset_left = x
-	button.offset_right = x + 76
-	button.offset_top = -96
-	button.offset_bottom = -20
-	_style_button(button, Color(0.016, 0.08, 0.11, 0.7), CYAN, 38)
-	button.pressed.connect(action)
-	ui.add_child(button)
+## Bouton de virage : le carré visible garde sa taille (76 px, dans le coin),
+## mais la zone sensible est une moitié entière de la vue de jeu, du haut en bas.
+## On peut donc taper n'importe où à gauche ou à droite de l'écran de jeu.
+func _add_turn_button(ui: Control, left: bool, action: Callable) -> Button:
+	var zone := Button.new()
+	zone.focus_mode = Control.FOCUS_NONE
+	zone.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	zone.flat = true
+	var empty := StyleBoxEmpty.new()
+	for key: String in ["normal", "hover", "pressed", "focus", "disabled", "hover_pressed"]:
+		zone.add_theme_stylebox_override(key, empty)
+	zone.anchor_top = 0.0
+	zone.anchor_bottom = 1.0
+	zone.pressed.connect(action)
+	ui.add_child(zone)
+
+	var fill := Color(0.016, 0.08, 0.11, 0.7)
+	var normal := _style(fill, CYAN, 1, 38)
+	var down := _style(fill.lerp(CYAN, 0.35), CYAN, 2, 38)
+	var square := Panel.new()
+	square.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	square.add_theme_stylebox_override("panel", normal)
+	var corner := 0.0 if left else 1.0
+	square.anchor_left = corner
+	square.anchor_right = corner
+	square.anchor_top = 1.0
+	square.anchor_bottom = 1.0
+	square.offset_left = 20.0 if left else -96.0
+	square.offset_right = square.offset_left + 76
+	square.offset_top = -96
+	square.offset_bottom = -20
+	zone.add_child(square)
+	zone.button_down.connect(func() -> void: square.add_theme_stylebox_override("panel", down))
+	zone.button_up.connect(func() -> void: square.add_theme_stylebox_override("panel", normal))
+
+	var side := 1.0 if left else -1.0
 	var arrow := Line2D.new()
 	arrow.points = PackedVector2Array([Vector2(5 * side, -10), Vector2(-5 * side, 0), Vector2(5 * side, 10)])
 	arrow.width = 3.5
 	arrow.default_color = CYAN
 	arrow.position = Vector2(38, 38)
-	button.add_child(arrow)
-	return button
+	square.add_child(arrow)
+	return zone
+
+
+## Partage la vue de jeu (de 0 à « right », en part d'écran) en deux zones.
+func _place_turn_zones(right: float) -> void:
+	turn_buttons[0].anchor_left = 0.0
+	turn_buttons[0].anchor_right = right / 2.0
+	turn_buttons[1].anchor_left = right / 2.0
+	turn_buttons[1].anchor_right = right
+	for zone in turn_buttons:
+		zone.offset_left = 0
+		zone.offset_right = 0
+		zone.offset_top = 0
+		zone.offset_bottom = 0
 
 
 func _show_overlay(title: String, color: Color, message: String, dim: float) -> void:
