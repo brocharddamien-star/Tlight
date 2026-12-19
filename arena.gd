@@ -9,6 +9,8 @@ const START_RATE := 14.0   # cases par seconde au départ
 const RATE_GAIN := 0.3     # cases par seconde gagnées à chaque seconde de jeu
 const MAX_RATE := 34.0
 const LOOKAHEAD := 250     # cases qu'un bot explore pour juger une direction
+const HARD_LOOKAHEAD := 700  # ... et un bot difficile
+const LEVEL_NAMES: Array[String] = ["FACILE", "NORMAL", "DIFFICILE"]
 const FADE := 0.6          # durée de disparition d'un mur, en secondes
 const DIRS: Array[Vector2i] = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]
 
@@ -27,6 +29,7 @@ class Bike:
 	var alive := true
 	var fade := 1.0
 	var corners: Array[Vector2i] = []   # départ puis chaque virage
+	var level := 1                      # 0 facile, 1 normal, 2 difficile
 
 
 var bikes: Array[Bike] = []
@@ -36,14 +39,19 @@ var elapsed := 0.0
 var rate := START_RATE
 var _progress := 0.0                 # part du pas en cours, pour un affichage fluide
 var _turns: Array[int] = []          # virages demandés par le joueur, un par pas
+var _seen := PackedInt32Array()      # cases déjà vues par _space (numéro d'appel)
+var _stamp := 0
 
 
 ## Place le joueur et les bots en cercle, tous dans le même sens de rotation :
 ## personne ne part face à quelqu'un.
-func setup(bot_count: int) -> void:
+func setup(bot_count: int, level := 1) -> void:
 	rng.randomize()
 	grid.resize(COLS * ROWS)
 	grid.fill(0)
+	_seen.resize(COLS * ROWS)
+	_seen.fill(0)
+	_stamp = 0
 	bikes.clear()
 	_turns.clear()
 	elapsed = 0.0
@@ -62,6 +70,7 @@ func setup(bot_count: int) -> void:
 		else:
 			bike.dir = Vector2i(0, signi(roundi(tangent.y * 10)))
 		bike.color = COLORS[i]
+		bike.level = level
 		bike.corners.append(bike.pos)
 		grid[_index(bike.pos)] = i + 1
 		bikes.append(bike)
@@ -157,28 +166,32 @@ func _kill(i: int) -> void:
 			grid[k] = 0
 
 
-## Un bot choisit entre tout droit, gauche et droite : il préfère la direction
-## qui lui laisse le plus de place, évite les têtes adverses, et tourne parfois
-## un peu au hasard pour ne pas être prévisible.
+## Un bot choisit entre tout droit, gauche et droite.
+## Normal : il préfère la direction qui lui laisse le plus de place, évite les
+## têtes adverses et tourne parfois au hasard. Le bot facile voit moins loin et
+## fait plus de bêtises. Le difficile : voir _think_hard.
 func _think(bike: Bike) -> void:
+	if bike.level >= 2:
+		_think_hard(bike)
+		return
+	var easy := bike.level == 0
 	var best_side := 0
 	var best_score := -INF
 	var whim := 0
-	if rng.randf() < 0.04:
+	if rng.randf() < (0.12 if easy else 0.04):
 		whim = 1 if rng.randf() < 0.5 else -1
 	for side: int in [0, 1, -1]:
 		var dir := bike.dir if side == 0 else _rotated(bike.dir, side)
 		var next := bike.pos + dir
 		if not _free(next):
 			continue
-		var score := float(_space(next)) + rng.randf() * 10.0
+		var score := float(_space(next, 40 if easy else LOOKAHEAD)) + rng.randf() * 10.0
 		if side == 0:
 			score += 15.0
 		if side == whim:
 			score += 25.0
-		for other in bikes:
-			if other != bike and other.alive and absi(other.pos.x - next.x) + absi(other.pos.y - next.y) <= 1:
-				score -= 60.0
+		if not easy and _near_head(bike, next):
+			score -= 60.0
 		if score > best_score:
 			best_score = score
 			best_side = side
@@ -186,18 +199,63 @@ func _think(bike: Bike) -> void:
 		_turn(bike, best_side)
 
 
+## Bot difficile : il joue comme le bot normal (le plus de place possible), mais
+## sans bêtises : presque pas de hasard, aucune prise de risque près d'une autre
+## tête, et il longe les murs dès que la place manque, pour remplir sa zone sans
+## gaspiller de cases (idée reprise du vainqueur du Google AI Challenge 2010).
+## Chasser le joueur au territoire (heuristique de Voronoï) a été essayé : en
+## partie à plusieurs, ça rendait les bots plus faibles, pas plus forts.
+func _think_hard(bike: Bike) -> void:
+	var best_side := 0
+	var best_score := -INF
+	for side: int in [0, 1, -1]:
+		var dir := bike.dir if side == 0 else _rotated(bike.dir, side)
+		var next := bike.pos + dir
+		if not _free(next):
+			continue
+		var space := _space(next, HARD_LOOKAHEAD)
+		var score := float(space) * LOOKAHEAD / HARD_LOOKAHEAD + rng.randf() * 4.0
+		if side == 0:
+			score += 15.0
+		if space < HARD_LOOKAHEAD:
+			score += 3.0 * (4 - _free_neighbours(next))   # longer les murs
+		if _near_head(bike, next):
+			score -= 300.0
+		if score > best_score:
+			best_score = score
+			best_side = side
+	if best_side != 0:
+		_turn(bike, best_side)
+
+
+func _near_head(bike: Bike, cell: Vector2i) -> bool:
+	for other in bikes:
+		if other != bike and other.alive and absi(other.pos.x - cell.x) + absi(other.pos.y - cell.y) <= 1:
+			return true
+	return false
+
+
+func _free_neighbours(cell: Vector2i) -> int:
+	var n := 0
+	for d in DIRS:
+		if _free(cell + d):
+			n += 1
+	return n
+
+
 ## Nombre de cases libres atteignables depuis `start`, sans dépasser LOOKAHEAD.
-func _space(start: Vector2i) -> int:
-	var seen := {start: true}
+func _space(start: Vector2i, limit := LOOKAHEAD) -> int:
+	_stamp += 1
+	_seen[_index(start)] = _stamp
 	var queue: Array[Vector2i] = [start]
 	var k := 0
-	while k < queue.size() and queue.size() < LOOKAHEAD:
+	while k < queue.size() and queue.size() < limit:
 		var cell := queue[k]
 		k += 1
 		for d in DIRS:
 			var n := cell + d
-			if not seen.has(n) and _free(n):
-				seen[n] = true
+			if _free(n) and _seen[_index(n)] != _stamp:
+				_seen[_index(n)] = _stamp
 				queue.append(n)
 	return queue.size()
 

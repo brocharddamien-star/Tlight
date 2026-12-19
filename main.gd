@@ -76,8 +76,9 @@ var ideal_time := 1.0              # chemin idéal parcouru à la vitesse de dé
 var records_path := "user://records.cfg"
 var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie, en secondes
-var arena_wins := {}               # nombre de bots -> victoires
+var arena_wins := {}               # clé (bots et niveau) -> victoires
 var bot_count := 3
+var bot_level := 1                 # 0 facile, 1 normal, 2 difficile
 var arena: Arena
 var turn_buttons: Array[Button] = []
 
@@ -153,7 +154,7 @@ func show_menu() -> void:
 		load_survival()
 	elif mode == Mode.ARENA:
 		_set_arena_layout(true)
-		arena.setup(bot_count)
+		arena.setup(bot_count, bot_level)
 	else:
 		load_level(level)
 	state = State.MENU
@@ -168,8 +169,8 @@ func show_menu() -> void:
 		_add_level_grid()
 	elif mode == Mode.ARENA:
 		_add_bot_picker()
-		_add_message("Victoires avec %d bot%s : %d" % [bot_count, "s" if bot_count > 1 else "",
-				arena_wins.get(bot_count, 0)], 15, GREEN)
+		_add_level_picker()
+		_add_message(_wins_text(), 15, GREEN)
 	else:
 		var best := _format_time(survival_record) if survival_record > 0.0 else "--"
 		_add_message("Record : %s" % best, 18, GREEN)
@@ -197,7 +198,7 @@ func start_game() -> void:
 	if mode == Mode.SURVIVAL:
 		load_survival()   # un nouveau couloir à chaque partie
 	elif mode == Mode.ARENA:
-		arena.setup(bot_count)
+		arena.setup(bot_count, bot_level)
 	else:
 		_reset()
 	overlay.hide()
@@ -309,12 +310,25 @@ func _step_arena(delta: float) -> void:
 		_end_arena()
 
 
+## Les victoires sont comptées par nombre de bots et par niveau.
+func _wins_key() -> String:
+	var suffix: String = ["_facile", "", "_difficile"][bot_level]
+	return "victoires_%d_bots%s" % [bot_count, suffix]
+
+
+func _wins_text() -> String:
+	var many := bot_count > 1
+	var level_name: String = (["faciles", "normaux", "difficiles"] if many else ["facile", "normal", "difficile"])[bot_level]
+	return "Victoires contre %d bot%s %s : %d" % [bot_count, "s" if many else "", level_name,
+			arena_wins.get(_wins_key(), 0)]
+
+
 func _end_arena() -> void:
 	var total := arena.bikes.size()
 	var plural := "s" if bot_count > 1 else ""
 	if arena.player_alive():
 		state = State.WON
-		arena_wins[bot_count] = arena_wins.get(bot_count, 0) + 1
+		arena_wins[_wins_key()] = arena_wins.get(_wins_key(), 0) + 1
 		_save_records()
 		_show_overlay("VICTOIRE !", GREEN, "Dernier en vie face à %d bot%s, en %s." % [bot_count, plural,
 				_format_time(arena.elapsed)], 0.75)
@@ -325,7 +339,7 @@ func _end_arena() -> void:
 		state = State.LOST
 		_show_overlay("GAME OVER", RED, "Tu finis %de sur %d, après %s." % [arena.bots_alive() + 1, total,
 				_format_time(arena.elapsed)], 0.75)
-	_add_message("Victoires avec %d bot%s : %d" % [bot_count, plural, arena_wins.get(bot_count, 0)], 15, MUTED)
+	_add_message(_wins_text(), 15, MUTED)
 	_add_end_buttons()
 
 
@@ -375,9 +389,9 @@ func _load_records() -> void:
 		if file.has_section_key("labyrinthe", "niveau_%d" % i):
 			records[i] = file.get_value("labyrinthe", "niveau_%d" % i)
 	survival_record = file.get_value("survie", "record", 0.0)
-	for n in range(1, Arena.MAX_BOTS + 1):
-		if file.has_section_key("arene", "victoires_%d_bots" % n):
-			arena_wins[n] = file.get_value("arene", "victoires_%d_bots" % n)
+	if file.has_section("arene"):
+		for key in file.get_section_keys("arene"):
+			arena_wins[key] = file.get_value("arene", key)
 
 
 func _save_records() -> void:
@@ -386,8 +400,8 @@ func _save_records() -> void:
 		file.set_value("labyrinthe", "niveau_%d" % i, records[i])
 	if survival_record > 0.0:
 		file.set_value("survie", "record", survival_record)
-	for n: int in arena_wins:
-		file.set_value("arene", "victoires_%d_bots" % n, arena_wins[n])
+	for key: String in arena_wins:
+		file.set_value("arene", key, arena_wins[key])
 	if file.save(records_path) != OK:
 		push_warning("Impossible d'enregistrer les records")
 
@@ -977,6 +991,29 @@ func _add_bot_picker() -> void:
 		_style_button(button, Color(color, 0.2 if n == bot_count else 0.04), color, 8)
 		button.pressed.connect(_select_bots.bind(n))
 		row.add_child(button)
+
+
+## Choix du niveau des bots.
+func _add_level_picker() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row)
+	row.add_child(_label("Niveau :", 15, TEXT))
+	for n in Arena.LEVEL_NAMES.size():
+		var button := Button.new()
+		button.text = Arena.LEVEL_NAMES[n]
+		button.custom_minimum_size = Vector2(120, 34)
+		button.add_theme_font_size_override("font_size", 14)
+		var color := ORANGE if n == bot_level else MUTED
+		_style_button(button, Color(color, 0.2 if n == bot_level else 0.04), color, 8)
+		button.pressed.connect(_select_bot_level.bind(n))
+		row.add_child(button)
+
+
+func _select_bot_level(n: int) -> void:
+	bot_level = n
+	show_menu()
 
 
 func _add_end_buttons() -> void:
