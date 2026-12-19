@@ -92,6 +92,14 @@ workflows:
         - $HOME/Library/Application Support/Godot/export_templates
     scripts:
       - *installer_godot
+      - name: Installer les composants Android exigés par Godot
+        script: |
+          set -e
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.1.0"
+          test -f "$ANDROID_SDK_ROOT/platforms/android-36/android.jar"
       - name: Fabriquer l'APK signé
         script: |
           set -e
