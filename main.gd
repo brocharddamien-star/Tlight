@@ -83,8 +83,7 @@ var survival_record := 0.0         # plus longue survie en solo, en secondes
 var rally := false                 # survie : solo (false) ou rallye (true)
 var rally_record := 0.0            # plus longue survie en rallye
 var call_box: Control             # rallye : annonce du prochain virage...
-var call_icon: CallIcon            # ... son icône
-var call_label: Label              # ... et sa distance
+var call_icon: CallIcon            # ... avec son icône
 var music: AudioStreamPlayer       # survie : escalier sans fin (tools/make_music.py)
 var arena_wins := {}               # clé (bots et niveau) -> victoires
 var bot_count := 3
@@ -723,9 +722,6 @@ func _update_call() -> void:
 	var next := corridor.next_call(corridor_index)
 	var color := ORANGE if next.hairpin else CYAN
 	call_icon.show_turn(next.side, next.hairpin, color)
-	var meters := roundi(next.cells * CELL * KMH_PER_UNIT / 3.6)
-	call_label.text = "%d m" % meters if next.cells > 0 else "MAINTENANT"
-	call_label.add_theme_color_override("font_color", color)
 
 
 ## Reconstruit les murs autour de la moto : quelques cases derrière, beaucoup devant.
@@ -896,9 +892,9 @@ func _make_ui() -> void:
 	speed_label = _add_info(row, "Vitesse", ORANGE)
 	chrono_label = _add_info(row, "Chrono", TEXT)
 	record_label = _add_info(info_box, "Record", GREEN)
-	# Rallye : sous le record, l'icône du prochain virage et sa distance
+	# Rallye : sous le record, l'icône du prochain virage, centrée
 	call_box = VBoxContainer.new()
-	call_box.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	call_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	call_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	call_box.add_theme_constant_override("separation", 4)
 	call_box.hide()
@@ -907,11 +903,6 @@ func _make_ui() -> void:
 	call_icon.custom_minimum_size = Vector2(104, 104)
 	call_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	call_box.add_child(call_icon)
-	call_label = _label("", 20, CYAN, 2)
-	call_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	call_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
-	call_label.add_theme_constant_override("outline_size", 6)
-	call_box.add_child(call_label)
 
 	# Écran par-dessus le jeu : accueil, game over, victoire
 	overlay = ColorRect.new()
