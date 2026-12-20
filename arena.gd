@@ -343,11 +343,17 @@ func _draw() -> void:
 	draw_string(font, o + Vector2(10, 16), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
 
 
-## Duel : le score de chaque joueur, au milieu de sa bande de boutons.
+## Duel : le score de chaque joueur, au milieu de sa bande de boutons, en
+## points : un point plein par manche gagnée, un rond vide par manche à gagner.
 func _draw_duel_scores(board: Rect2, font: Font) -> void:
 	var xs := [margin_x / 2.0, size.x - margin_x / 2.0]
+	var gap := 18.0
 	for p in 2:
-		var color: Color = COLORS[p] if bikes[p].alive or not is_over() else MUTED
-		var score := "%d / %d" % [scores[p], target]
-		var w := font.get_string_size(score, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
-		draw_string(font, Vector2(xs[p] - w / 2.0, size.y / 2.0 + 7.0), score, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, color)
+		var color: Color = COLORS[p]
+		var first: float = xs[p] - gap * (target - 1) / 2.0
+		for n in target:
+			var center := Vector2(first + gap * n, size.y / 2.0)
+			if n < scores[p]:
+				draw_circle(center, 6.5, color)
+			else:
+				draw_arc(center, 6.0, 0.0, TAU, 24, Color(color, 0.6), 1.5, true)

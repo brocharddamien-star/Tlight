@@ -276,7 +276,7 @@ func start_game() -> void:
 	elif mode == Mode.ARENA:
 		arena.setup(bot_count, bot_level)
 	elif mode == Mode.DUEL:
-		arena.scores = [0, 0]   # nouveau duel
+		arena.scores.fill(0)   # nouveau duel
 		_setup_duel_round()
 	else:
 		_reset()
