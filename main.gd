@@ -1342,7 +1342,7 @@ func _add_mode_tabs() -> void:
 	row.add_theme_constant_override("separation", 12)
 	overlay_box.add_child(row)
 	mode_buttons.clear()
-	for entry: Array in [[Mode.LABYRINTH, "LABYRINTHE"], [Mode.SURVIVAL, "SURVIE"],
+	for entry: Array in [[Mode.LABYRINTH, "LABYRINTHE"], [Mode.SURVIVAL, "RALLYE"],
 			[Mode.ARENA, "ARÈNE"], [Mode.DUEL, "DUEL"]]:
 		var button := Button.new()
 		button.text = entry[1]
