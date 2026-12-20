@@ -1,7 +1,7 @@
 extends Control
 ## Mode arène : vue de dessus, la moto du joueur contre des bots, dans une arène vide.
-## Le dernier en vie gagne. Variante duel : deux joueurs face à face sur le même
-## téléphone, sans bot, sur une arène plus petite. Tout se joue sur une grille : à chaque pas, toutes les
+## Le dernier en vie gagne. Variante duel : deux joueurs sur le même téléphone,
+## un de chaque côté, sans bot, sur une arène plus petite. Tout se joue sur une grille : à chaque pas, toutes les
 ## motos avancent d'une case en même temps. Une moto détruite libère son mur.
 
 const COLS := 104
@@ -21,8 +21,8 @@ const MUTED := Color("9db4c2")
 const COLORS: Array[Color] = [Color("ff9a3c"), Color("3fe6ff"), Color("ff4dd2"), Color("5dff9a"),
 		Color("ffe14d"), Color("ff4d5e"), Color("a98bff"), Color("f2f6ff")]
 const MAX_BOTS := 7
-const DUEL_COLS := 84
-const DUEL_ROWS := 30
+const DUEL_COLS := 58
+const DUEL_ROWS := 36
 
 
 class Bike:
@@ -40,7 +40,7 @@ var cols := COLS
 var rows := ROWS
 var duel := false
 var humans := 1                      # les premières motos sont des joueurs
-var margin_y := 0.0                  # duel : place laissée en haut et en bas pour les boutons
+var margin_x := 0.0                  # duel : place laissée à gauche et à droite pour les boutons
 var scores: Array[int] = [0, 0]      # duel : manches gagnées
 var target := 3                      # duel : manches pour gagner
 var grid := PackedInt32Array()       # 0 = libre, sinon numéro de la moto + 1
@@ -75,6 +75,8 @@ func setup(bot_count: int, level := 1, duel_mode := false) -> void:
 	var center := Vector2(cols, rows) / 2.0
 	for i in count:
 		var angle := PI / 2.0 + TAU * i / count   # le joueur part en bas
+		if duel:
+			angle = PI   # joueur 1 à gauche (le joueur 2 en miroir, plus bas)
 		var spot := center + Vector2(cos(angle) * cols, sin(angle) * rows) * 0.36
 		var tangent := Vector2(-sin(angle), cos(angle))
 		var bike := Bike.new()
@@ -302,7 +304,7 @@ func _index(cell: Vector2i) -> int:
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color("02040a"))
-	var room := size - Vector2(0, 2 * margin_y)
+	var room := size - Vector2(2 * margin_x, 0)
 	var s := minf(room.x / cols, room.y / rows)
 	var o := (size - Vector2(cols, rows) * s) / 2.0
 	var board := Rect2(o, Vector2(cols, rows) * s)
@@ -341,18 +343,11 @@ func _draw() -> void:
 	draw_string(font, o + Vector2(10, 16), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
 
 
-## Duel : chaque joueur lit son score de son côté, dans la marge à sa droite
-## (celui du haut, à l'envers, dans la marge de gauche).
+## Duel : le score de chaque joueur, au milieu de sa bande de boutons.
 func _draw_duel_scores(board: Rect2, font: Font) -> void:
-	var margin := board.position.x
-	var anchors := [Vector2(board.end.x + margin / 2.0, board.end.y), Vector2(margin / 2.0, board.position.y)]
+	var xs := [margin_x / 2.0, size.x - margin_x / 2.0]
 	for p in 2:
 		var color: Color = COLORS[p] if bikes[p].alive or not is_over() else MUTED
-		draw_set_transform(anchors[p], 0.0 if p == 0 else PI)
-		var name := "JOUEUR %d" % (p + 1)
 		var score := "%d / %d" % [scores[p], target]
-		var w1 := font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		var w2 := font.get_string_size(score, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
-		draw_string(font, Vector2(-w1 / 2.0, -36), name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, color)
-		draw_string(font, Vector2(-w2 / 2.0, -6), score, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, color)
-	draw_set_transform(Vector2.ZERO)
+		var w := font.get_string_size(score, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+		draw_string(font, Vector2(xs[p] - w / 2.0, size.y / 2.0 + 7.0), score, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, color)

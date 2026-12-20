@@ -92,7 +92,7 @@ var arena: Arena
 var turn_buttons: Array[Button] = []
 var duel_target := 3               # duel : manches à gagner (1, 3 ou 5)
 var duel_pads: Array[Control] = [] # duel : gauche J1, droite J1, gauche J2, droite J2
-const DUEL_BAND := 70.0            # duel : hauteur des bandes de boutons, en haut et en bas
+const DUEL_BAND := 110.0           # duel : largeur des bandes de boutons, à gauche et à droite
 
 var bike: Node3D
 var camera: Camera3D
@@ -164,15 +164,16 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 	elif event is InputEventKey and event.pressed and not event.echo:
-		# Au clavier : flèches pour le joueur 1, Q / D (AZERTY) pour le joueur 2
-		var keys := {KEY_LEFT: 0, KEY_RIGHT: 1, KEY_A: 2, KEY_D: 3}
+		# Au clavier : Q / D (AZERTY) pour le joueur 1, flèches pour le joueur 2
+		var keys := {KEY_A: 0, KEY_D: 1, KEY_LEFT: 2, KEY_RIGHT: 3}
 		var key: Key = event.physical_keycode if event.physical_keycode in [KEY_A, KEY_D] else event.keycode
 		if keys.has(key):
 			_duel_turn(keys[key])
 			get_viewport().set_input_as_handled()
 
 
-## Zone k : 0 / 1 = gauche / droite du joueur 1, 2 / 3 = gauche / droite du joueur 2.
+## Zone k : 0 / 1 = gauche / droite du joueur 1 (bande de gauche),
+## 2 / 3 = gauche / droite du joueur 2 (bande de droite).
 func _duel_turn(k: int) -> void:
 	arena.queue_turn(1 if k % 2 == 0 else -1, k / 2)
 	var pad := duel_pads[k]
@@ -227,7 +228,7 @@ func show_menu() -> void:
 	elif mode == Mode.ARENA:
 		subtitle = "Une arène vide, des bots, des murs de lumière. Le dernier en vie gagne !"
 	elif mode == Mode.DUEL:
-		subtitle = "À deux, face à face, le téléphone à plat entre vous. Joueur 1 en bas, joueur 2 en haut."
+		subtitle = "À deux sur le même téléphone : joueur 1 à gauche, joueur 2 à droite. En haut : gauche, en bas : droite."
 	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
 	_add_mode_tabs()
 	if mode == Mode.LABYRINTH:
@@ -336,7 +337,7 @@ func _new_level_root() -> void:
 func _set_arena_layout(on: bool) -> void:
 	arena.visible = on
 	var duel := on and mode == Mode.DUEL
-	arena.margin_y = DUEL_BAND if duel else 0.0
+	arena.margin_x = DUEL_BAND if duel else 0.0
 	for pad in duel_pads:
 		pad.visible = duel
 	for button in turn_buttons:
@@ -461,32 +462,30 @@ func _select_duel_target(n: int) -> void:
 	show_menu()
 
 
-## Une zone de virage du duel : une demi-bande en haut ou en bas de l'écran.
-## Le joueur 2 est en face : ses zones sont retournées (sa gauche est à droite de l'écran).
+## Une zone de virage du duel. Chaque joueur tient un côté du téléphone :
+## joueur 1 la bande de gauche, joueur 2 celle de droite. Dans chaque bande,
+## en haut = tourner à gauche, en bas = tourner à droite.
 func _add_duel_pad(ui: Control, k: int) -> void:
 	var player := k / 2
 	var left := k % 2 == 0
-	var on_left_of_screen := left if player == 0 else not left
 	var color: Color = Arena.COLORS[player]
 	var pad := Panel.new()
 	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pad.add_theme_stylebox_override("panel", _style(Color(color, 0.08), Color(color, 0.6), 1, 12))
-	pad.anchor_left = 0.0 if on_left_of_screen else 0.5
-	pad.anchor_right = 0.5 if on_left_of_screen else 1.0
-	pad.anchor_top = 1.0 if player == 0 else 0.0
-	pad.anchor_bottom = pad.anchor_top
-	pad.offset_left = 6 if on_left_of_screen else 3
-	pad.offset_right = -3 if on_left_of_screen else -6
-	pad.offset_top = -DUEL_BAND + 4 if player == 0 else 4
-	pad.offset_bottom = -4 if player == 0 else DUEL_BAND - 4
+	pad.anchor_left = 0.0 if player == 0 else 1.0
+	pad.anchor_right = pad.anchor_left
+	pad.anchor_top = 0.0 if left else 0.5
+	pad.anchor_bottom = 0.5 if left else 1.0
+	pad.offset_left = 4 if player == 0 else -DUEL_BAND + 4
+	pad.offset_right = DUEL_BAND - 4 if player == 0 else -4
+	pad.offset_top = 4 if left else 26
+	pad.offset_bottom = -26 if left else -4
 	pad.hide()
-	# Flèche dessinée du point de vue du joueur : pour le joueur 2, tout est tourné d'un demi-tour.
 	var side := 1.0 if left else -1.0
 	var arrow := Line2D.new()
 	arrow.points = PackedVector2Array([Vector2(8 * side, -16), Vector2(-8 * side, 0), Vector2(8 * side, 16)])
 	arrow.width = 5.0
 	arrow.default_color = color
-	arrow.rotation = 0.0 if player == 0 else PI
 	pad.add_child(arrow)
 	pad.resized.connect(func() -> void: arrow.position = pad.size / 2.0)
 	ui.add_child(pad)
