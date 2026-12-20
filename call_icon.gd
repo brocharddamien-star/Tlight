@@ -1,17 +1,21 @@
 extends Control
 ## Rallye : icône du prochain virage, comme un panneau de copilote.
-## Quatre dessins : gauche, droite, demi-tour gauche, demi-tour droite.
+## Quatre formes, chacune à gauche ou à droite :
+## - virage simple : une flèche coudée ;
+## - demi-tour (deux virages collés) : un U serré et arrondi ;
+## - double virage (une case droite entre les deux) : un U carré et large ;
+## - gauche-droite / droite-gauche rapide : une flèche en S.
 
-var side := 1          # -1 gauche, 1 droite
-var hairpin := false
+var kind := "turn"     # "turn", "hairpin", "double" ou "quick"
+var side := 1          # côté du premier virage : -1 gauche, 1 droite
 var color := Color.CYAN
 
 const WIDTH := 9.0
 
 
-func show_turn(new_side: int, new_hairpin: bool, new_color: Color) -> void:
+func show_call(new_kind: String, new_side: int, new_color: Color) -> void:
+	kind = new_kind
 	side = new_side
-	hairpin = new_hairpin
 	color = new_color
 	queue_redraw()
 
@@ -22,24 +26,41 @@ func _draw() -> void:
 	var points := PackedVector2Array()
 	var tip: Vector2
 	var dir: Vector2
-	if hairpin:
-		# Monte, fait le tour par le haut, redescend : un U
-		points.append(Vector2(32, 88))
-		points.append(Vector2(32, 46))
-		for k in range(1, 20):
-			var a := PI + PI * k / 20.0
-			points.append(Vector2(50, 46) + Vector2(cos(a), sin(a)) * 18.0)
-		points.append(Vector2(68, 46))
-		points.append(Vector2(68, 66))
-		tip = Vector2(68, 82)
-		dir = Vector2.DOWN
-	else:
-		# Monte puis tourne : un L à l'envers
-		points.append(Vector2(38, 88))
-		points.append(Vector2(38, 42))
-		points.append(Vector2(68, 42))
-		tip = Vector2(84, 42)
-		dir = Vector2.RIGHT
+	match kind:
+		"hairpin":
+			# Monte, fait le tour par le haut, redescend : un U serré
+			points.append(Vector2(32, 88))
+			points.append(Vector2(32, 46))
+			for k in range(1, 20):
+				var a := PI + PI * k / 20.0
+				points.append(Vector2(50, 46) + Vector2(cos(a), sin(a)) * 18.0)
+			points.append(Vector2(68, 46))
+			points.append(Vector2(68, 66))
+			tip = Vector2(68, 82)
+			dir = Vector2.DOWN
+		"double":
+			# Deux angles droits avec un palier entre eux : un U carré et large
+			points.append(Vector2(22, 88))
+			points.append(Vector2(22, 26))
+			points.append(Vector2(78, 26))
+			points.append(Vector2(78, 64))
+			tip = Vector2(78, 82)
+			dir = Vector2.DOWN
+		"quick":
+			# Un pas de côté puis on remonte : un S anguleux
+			points.append(Vector2(34, 90))
+			points.append(Vector2(34, 60))
+			points.append(Vector2(66, 60))
+			points.append(Vector2(66, 32))
+			tip = Vector2(66, 14)
+			dir = Vector2.UP
+		_:
+			# Monte puis tourne : un L à l'envers
+			points.append(Vector2(38, 88))
+			points.append(Vector2(38, 42))
+			points.append(Vector2(68, 42))
+			tip = Vector2(84, 42)
+			dir = Vector2.RIGHT
 	if side < 0:   # à gauche : le même dessin en miroir
 		for i in points.size():
 			points[i].x = 100.0 - points[i].x

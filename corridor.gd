@@ -4,15 +4,16 @@ extends RefCounted
 ## Le couloir ne redescend jamais : il monte, part à gauche ou à droite, remonte...
 ## Il ne peut donc jamais se recouper. Un nouveau tracé à chaque partie.
 ##
-## Variante rallye : le couloir peut aussi faire des demi-tours (deux virages
-## du même côté, très proches), toujours en montant, comme des lacets.
+## Variante rallye : le couloir peut aussi enchaîner deux virages très proches :
+## demi-tours et doubles virages (même côté), gauche-droite et droite-gauche
+## rapides (côtés opposés), toujours en montant.
 ## Comme il ne redescend jamais, il ne peut toujours pas se recouper.
 
 const MIN_STRAIGHT := 2      # cases en ligne droite avant un virage, au minimum
 const MAX_STRAIGHT := 6      # ... et au maximum
 const FIRST_STRAIGHT := 5    # première ligne droite, pour se lancer
 
-const HAIRPIN_GAP := 2       # au plus 2 cases entre deux virages = un demi-tour
+const COMBO_GAP := 2         # au plus 2 cases entre deux virages = un enchaînement annoncé
 
 const DIRS: Array[Vector2i] = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]
 
@@ -81,48 +82,70 @@ func turn_at(i: int) -> int:
 
 
 ## Annonce du prochain virage vu depuis la case `from` :
-## {side: -1 / 1, hairpin: bool, cells: cases avant le virage}.
-## Un demi-tour reste annoncé jusqu'à ce que son second virage soit passé.
+## {kind, side, side2, cells}
+##   kind : "turn" (virage simple), "hairpin" (demi-tour : deux virages du même
+##          côté collés, sans case entre eux), "double" (deux virages du même côté
+##          avec une case droite entre eux), "quick" (gauche-droite ou droite-gauche
+##          rapide : deux virages opposés à 2 cases au plus)
+##   side : côté du premier virage (-1 gauche, 1 droite), side2 : du second
+##   cells : cases avant le premier virage (0 une fois dedans)
+## Un enchaînement reste annoncé jusqu'à ce que son second virage soit passé.
 func next_call(from: int) -> Dictionary:
 	var i := maxi(from, 1)
 	while turn_at(i) == 0:
 		i += 1
-	var side := turn_at(i)
-	var hairpin := false
-	# Déjà entre les deux virages d'un demi-tour ?
-	for back in range(1, HAIRPIN_GAP + 1):
+	# Déjà entre les deux virages d'un enchaînement ?
+	for back in range(1, COMBO_GAP + 1):
 		var p := i - back
-		if p >= 1 and p < from and turn_at(p) == side:
-			hairpin = true
-	# Ou un second virage du même côté juste après ?
-	for ahead in range(1, HAIRPIN_GAP + 1):
-		var t := turn_at(i + ahead)
-		if t != 0:
-			hairpin = hairpin or t == side
-			break
-	return {side = side, hairpin = hairpin, cells = i - from}
+		if p >= 1 and p < from and turn_at(p) != 0:
+			return _combo(p, i, 0)
+	# Ou un second virage juste après ?
+	for ahead in range(1, COMBO_GAP + 1):
+		if turn_at(i + ahead) != 0:
+			return _combo(i, i + ahead, i - from)
+	var side := turn_at(i)
+	return {kind = "turn", side = side, side2 = side, cells = i - from}
 
 
-## Ajoute une ligne droite puis un virage simple ou un demi-tour.
-## En montant : virage à gauche ou à droite, vers un côté.
-## Sur le côté : on ne peut tourner que vers le haut (sinon on redescendrait),
-## soit un simple virage qui fait remonter, soit un demi-tour (en lacet)
-## qui repart dans l'autre sens, une ou deux cases plus haut.
+func _combo(first: int, second: int, before: int) -> Dictionary:
+	var a := turn_at(first)
+	var b := turn_at(second)
+	var kind := "quick"
+	if a == b:
+		kind = "hairpin" if second - first == 1 else "double"
+	return {kind = kind, side = a, side2 = b, cells = before}
+
+
+## Ajoute une ligne droite puis un morceau, toujours en montant ou de côté :
+## - en montant : virage simple vers un côté, ou gauche-droite / droite-gauche
+##   rapide qui ramène vers le haut ;
+## - sur le côté : virage simple vers le haut, demi-tour (deux virages collés),
+##   double virage (une case entre les deux), ou droite-gauche / gauche-droite
+##   rapide qui remonte d'une ou deux cases et repart du même côté.
 func _add_rally_piece() -> void:
-	# Au moins 3 cases entre deux virages séparés, pour ne pas les confondre
-	# avec un demi-tour (2 cases au plus entre ses deux virages)
-	var straight := FIRST_STRAIGHT if cells.size() == 1 else rng.randi_range(HAIRPIN_GAP + 1, MAX_STRAIGHT)
+	# Au moins 3 cases entre deux morceaux, pour ne pas confondre deux virages
+	# séparés avec un enchaînement (2 cases au plus entre ses deux virages)
+	var straight := FIRST_STRAIGHT if cells.size() == 1 else rng.randi_range(COMBO_GAP + 1, MAX_STRAIGHT)
 	var side: int
-	var gap := 0
+	var gap := 0       # cases entre les deux virages (0 = virage simple)
+	var second := 0    # côté du second virage
+	var x := rng.randf()
 	if _dir == Vector2i.UP:
 		side = -1 if rng.randi() % 2 == 0 else 1
+		if x < 0.35:
+			gap = 1 if rng.randi() % 2 == 0 else 2
+			second = -side
 	else:
 		side = 1 if _dir == Vector2i.LEFT else -1   # le côté qui fait monter
-		var x := rng.randf()
-		if x < 0.3:
-			gap = 1
-		elif x < 0.6:
-			gap = 2
+		if x < 0.25:
+			gap = 1              # demi-tour
+			second = side
+		elif x < 0.45:
+			gap = 2              # double virage
+			second = side
+		elif x < 0.65:
+			gap = 1 if rng.randi() % 2 == 0 else 2
+			second = -side       # rapide : remonte puis repart du même côté
 	var cell: Vector2i = cells[-1]
 	for k in straight:
 		cell += _dir
@@ -132,7 +155,7 @@ func _add_rally_piece() -> void:
 		for k in gap:
 			cell += _dir
 			_append(cell)
-		_dir = _rotate(_dir, side)
+		_dir = _rotate(_dir, second)
 
 
 func _append(cell: Vector2i) -> void:

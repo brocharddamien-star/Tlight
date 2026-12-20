@@ -54,6 +54,8 @@ const VIEW_SHARE := 2.0 / 3.0   # part de l'écran occupée par la vue 3D
 
 const CYAN := Color("3fe6ff")
 const ORANGE := Color("ff9a3c")
+const YELLOW := Color("ffe14d")
+const PINK := Color("ff5ce1")
 const GREEN := Color("5dff9a")
 const RED := Color("ff4d5e")
 const TEXT := Color("e6f6ff")
@@ -925,8 +927,8 @@ func _update_call() -> void:
 	if not rally or mode != Mode.SURVIVAL:
 		return
 	var next := corridor.next_call(corridor_index)
-	var color := ORANGE if next.hairpin else CYAN
-	call_icon.show_turn(next.side, next.hairpin, color)
+	var colors := {turn = CYAN, hairpin = ORANGE, double = YELLOW, quick = PINK}
+	call_icon.show_call(next.kind, next.side, colors[next.kind])
 
 
 ## Reconstruit les murs autour de la moto : quelques cases derrière, beaucoup devant.
