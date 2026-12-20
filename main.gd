@@ -87,11 +87,13 @@ var call_icon: CallIcon            # ... avec son icône
 var music: AudioStreamPlayer       # survie : escalier sans fin (tools/make_music.py)
 var arena_wins := {}               # clé (bots et niveau) -> victoires
 var bot_count := 3
-var bot_level := 1                 # 0 facile, 1 normal, 2 difficile
+var bot_level := 1                 # 0 facile, 1 normal, 2 difficile, 3 expert
 var arena: Arena
 var turn_buttons: Array[Button] = []
 var duel_target := 3               # duel : manches à gagner (1, 3 ou 5)
 var duel_pads: Array[Control] = [] # duel : gauche J1, droite J1, gauche J2, droite J2
+var duel_arrows: Array[Line2D] = []
+var duel_vs_bot := false           # duel contre le bot expert (joueur 2 = bot)
 const DUEL_BAND := 110.0           # duel : largeur des bandes de boutons, à gauche et à droite
 
 var bike: Node3D
@@ -165,7 +167,10 @@ func _input(event: InputEvent) -> void:
 				return
 	elif event is InputEventKey and event.pressed and not event.echo:
 		# Au clavier : Q / D (AZERTY) pour le joueur 1, flèches pour le joueur 2
+		# (contre le bot : les flèches comme Q / D, pour le joueur 1)
 		var keys := {KEY_A: 0, KEY_D: 1, KEY_LEFT: 3, KEY_RIGHT: 2}
+		if duel_vs_bot:
+			keys = {KEY_A: 0, KEY_D: 2, KEY_LEFT: 0, KEY_RIGHT: 2}
 		var key: Key = event.physical_keycode if event.physical_keycode in [KEY_A, KEY_D] else event.keycode
 		if keys.has(key):
 			_duel_turn(keys[key])
@@ -174,11 +179,15 @@ func _input(event: InputEvent) -> void:
 
 ## Zone k : 0 / 1 = gauche / droite du joueur 1 (bande de gauche),
 ## 2 / 3 = gauche / droite du joueur 2 (bande de droite).
+## Contre le bot : toute la bande de gauche = gauche, toute celle de droite = droite.
 func _duel_turn(k: int) -> void:
-	var side := 1 if k % 2 == 0 else -1
-	if k / 2 == 1:
-		side = -side   # joueur 2 (bleu) : commandes inversées, haut = droite
-	arena.queue_turn(side, k / 2)
+	if duel_vs_bot:
+		arena.queue_turn(1 if k < 2 else -1, 0)
+	else:
+		var side := 1 if k % 2 == 0 else -1
+		if k / 2 == 1:
+			side = -side   # joueur 2 (bleu) : commandes inversées, haut = droite
+		arena.queue_turn(side, k / 2)
 	var pad := duel_pads[k]
 	pad.modulate = Color(1.8, 1.8, 1.8)
 	create_tween().tween_property(pad, "modulate", Color.WHITE, 0.2)
@@ -231,7 +240,9 @@ func show_menu() -> void:
 	elif mode == Mode.ARENA:
 		subtitle = "Une arène vide, des bots, des murs de lumière. Le dernier en vie gagne !"
 	elif mode == Mode.DUEL:
-		subtitle = "À deux sur le même téléphone : joueur 1 à gauche, joueur 2 à droite. En haut : gauche, en bas : droite."
+		subtitle = "À deux sur le même téléphone : joueur 1 à gauche, joueur 2 à droite."
+		if duel_vs_bot:
+			subtitle = "Contre le bot expert. Bande de gauche : tourner à gauche, bande de droite : à droite."
 	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
 	_add_mode_tabs()
 	if mode == Mode.LABYRINTH:
@@ -343,6 +354,8 @@ func _set_arena_layout(on: bool) -> void:
 	arena.margin_x = DUEL_BAND if duel else 0.0
 	for pad in duel_pads:
 		pad.visible = duel
+	if duel:
+		_style_duel_pads()
 	for button in turn_buttons:
 		button.visible = not duel
 	call_box.hide()
@@ -409,7 +422,7 @@ func _step_arena(delta: float) -> void:
 # --- Duel ---------------------------------------------------------------
 
 func _setup_duel_round() -> void:
-	arena.setup(0, 1, true)
+	arena.setup(0, 1, true, duel_vs_bot)
 	arena.target = duel_target
 
 
@@ -426,17 +439,24 @@ func _end_duel_round() -> void:
 	var w := arena.winner()
 	if w >= 0:
 		arena.scores[w] += 1
-	var score := "Joueur 1 : %d   •   Joueur 2 : %d   (en %d)" % [arena.scores[0], arena.scores[1], duel_target]
+	var names := ["Toi", "Le bot"] if duel_vs_bot else ["Joueur 1", "Joueur 2"]
+	var score := "%s : %d   •   %s : %d   (en %d)" % [names[0], arena.scores[0], names[1], arena.scores[1], duel_target]
 	if w >= 0 and arena.scores[w] >= duel_target:
 		state = State.WON
-		_show_overlay("JOUEUR %d GAGNE LE DUEL !" % (w + 1), Arena.COLORS[w], score, 0.8)
+		var title := "JOUEUR %d GAGNE LE DUEL !" % (w + 1)
+		if duel_vs_bot:
+			title = "TU GAGNES LE DUEL !" if w == 0 else "LE BOT GAGNE LE DUEL"
+		_show_overlay(title, Arena.COLORS[w], score, 0.8)
 		_add_end_buttons()
 		return
 	state = State.LOST
 	if w < 0:
 		_show_overlay("ÉGALITÉ", MUTED, "Les deux motos ont explosé : manche nulle.\n" + score, 0.75)
 	else:
-		_show_overlay("MANCHE POUR LE JOUEUR %d" % (w + 1), Arena.COLORS[w], score, 0.75)
+		var title := "MANCHE POUR LE JOUEUR %d" % (w + 1)
+		if duel_vs_bot:
+			title = "MANCHE GAGNÉE !" if w == 0 else "MANCHE POUR LE BOT"
+		_show_overlay(title, Arena.COLORS[w], score, 0.75)
 	var next := _add_button("MANCHE SUIVANTE", _next_duel_round)
 	next.grab_focus()
 	_add_button("MENU", show_menu)
@@ -444,6 +464,20 @@ func _end_duel_round() -> void:
 
 ## Duel : manches gagnantes, 1, 3 ou 5.
 func _add_duel_picker() -> void:
+	var who := HBoxContainer.new()
+	who.alignment = BoxContainer.ALIGNMENT_CENTER
+	who.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(who)
+	for entry: Array in [[false, "2 JOUEURS"], [true, "CONTRE LE BOT EXPERT"]]:
+		var b := Button.new()
+		b.text = entry[1]
+		b.custom_minimum_size = Vector2(240 if entry[0] else 150, 38)
+		b.add_theme_font_size_override("font_size", 15)
+		var on: bool = entry[0] == duel_vs_bot
+		var c := ORANGE if on else MUTED
+		_style_button(b, Color(c, 0.2 if on else 0.04), c, 8)
+		b.pressed.connect(_select_duel_vs_bot.bind(entry[0]))
+		who.add_child(b)
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
@@ -458,6 +492,11 @@ func _add_duel_picker() -> void:
 		_style_button(button, Color(color, 0.2 if n == duel_target else 0.04), color, 8)
 		button.pressed.connect(_select_duel_target.bind(n))
 		row.add_child(button)
+
+
+func _select_duel_vs_bot(on: bool) -> void:
+	duel_vs_bot = on
+	show_menu()
 
 
 func _select_duel_target(n: int) -> void:
@@ -495,17 +534,36 @@ func _add_duel_pad(ui: Control, k: int) -> void:
 	pad.resized.connect(func() -> void: arrow.position = pad.size / 2.0)
 	ui.add_child(pad)
 	duel_pads.append(pad)
+	duel_arrows.append(arrow)
+
+
+## Couleurs et flèches des zones du duel : à deux, chaque joueur a sa bande
+## (flèches haut / bas) ; contre le bot, tout est au joueur 1 (orange), bande
+## de gauche = gauche, bande de droite = droite.
+func _style_duel_pads() -> void:
+	for k in duel_pads.size():
+		var player := k / 2
+		var color: Color = Arena.COLORS[0 if duel_vs_bot else player]
+		duel_pads[k].add_theme_stylebox_override("panel", _style(Color(color, 0.08), Color(color, 0.6), 1, 12))
+		var arrow := duel_arrows[k]
+		arrow.default_color = color
+		if duel_vs_bot:
+			var side := 1.0 if k < 2 else -1.0
+			arrow.points = PackedVector2Array([Vector2(8 * side, -16), Vector2(-8 * side, 0), Vector2(8 * side, 16)])
+		else:
+			var up := -1.0 if k % 2 == 0 else 1.0
+			arrow.points = PackedVector2Array([Vector2(-16, -8 * up), Vector2(0, 8 * up), Vector2(16, -8 * up)])
 
 
 ## Les victoires sont comptées par nombre de bots et par niveau.
 func _wins_key() -> String:
-	var suffix: String = ["_facile", "", "_difficile"][bot_level]
+	var suffix: String = ["_facile", "", "_difficile", "_expert"][bot_level]
 	return "victoires_%d_bots%s" % [bot_count, suffix]
 
 
 func _wins_text() -> String:
 	var many := bot_count > 1
-	var level_name: String = (["faciles", "normaux", "difficiles"] if many else ["facile", "normal", "difficile"])[bot_level]
+	var level_name: String = (["faciles", "normaux", "difficiles", "experts"] if many else ["facile", "normal", "difficile", "expert"])[bot_level]
 	return "Victoires contre %d bot%s %s : %d" % [bot_count, "s" if many else "", level_name,
 			arena_wins.get(_wins_key(), 0)]
 
@@ -1279,7 +1337,7 @@ func _add_level_picker() -> void:
 	for n in Arena.LEVEL_NAMES.size():
 		var button := Button.new()
 		button.text = Arena.LEVEL_NAMES[n]
-		button.custom_minimum_size = Vector2(120, 34)
+		button.custom_minimum_size = Vector2(110, 34)
 		button.add_theme_font_size_override("font_size", 14)
 		var color := ORANGE if n == bot_level else MUTED
 		_style_button(button, Color(color, 0.2 if n == bot_level else 0.04), color, 8)

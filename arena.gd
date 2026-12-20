@@ -11,7 +11,10 @@ const RATE_GAIN := 0.3     # cases par seconde gagnées à chaque seconde de jeu
 const MAX_RATE := 34.0
 const LOOKAHEAD := 250     # cases qu'un bot explore pour juger une direction
 const HARD_LOOKAHEAD := 700  # ... et un bot difficile
-const LEVEL_NAMES: Array[String] = ["FACILE", "NORMAL", "DIFFICILE"]
+const LEVEL_NAMES: Array[String] = ["FACILE", "NORMAL", "DIFFICILE", "EXPERT"]
+const EXPERT_RANGE := 24     # expert : distance à laquelle il calcule contre l'adversaire
+const EXPERT_BUDGET := 6000 # µs de calcul par pas ; au-delà, les experts jouent comme le difficile
+const VORONOI_LIMIT := 900   # expert : cases explorées au plus par évaluation
 const FADE := 0.6          # durée de disparition d'un mur, en secondes
 const DIRS: Array[Vector2i] = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]
 
@@ -32,7 +35,7 @@ class Bike:
 	var alive := true
 	var fade := 1.0
 	var corners: Array[Vector2i] = []   # départ puis chaque virage
-	var level := 1                      # 0 facile, 1 normal, 2 difficile
+	var level := 1                      # 0 facile, 1 normal, 2 difficile, 3 expert
 
 
 var bikes: Array[Bike] = []
@@ -51,14 +54,23 @@ var _progress := 0.0                 # part du pas en cours, pour un affichage f
 var _turns: Array = [[], []]         # virages demandés par chaque joueur, un par pas
 var _seen := PackedInt32Array()      # cases déjà vues par _space (numéro d'appel)
 var _stamp := 0
+# Expert : tableaux réutilisés par _voronoi, pour ne rien allouer pendant la partie
+var _v_seen := PackedInt32Array()
+var _v_dist := PackedInt32Array()
+var _v_owner := PackedInt32Array()     # 1 = moi, 2 = l'adversaire, 3 = à égalité
+var _v_queue := PackedInt32Array()
+var _v_stamp := 0
+var _v_touch := false                  # les deux zones se touchent (pas séparées)
+var think_usec := 0                    # temps de calcul cumulé des bots, pour les tests
+var _tick_usec := 0                    # temps de calcul des bots pendant le pas en cours
 
 
 ## Place le joueur et les bots en cercle, tous dans le même sens de rotation :
 ## personne ne part face à quelqu'un.
-func setup(bot_count: int, level := 1, duel_mode := false) -> void:
+func setup(bot_count: int, level := 1, duel_mode := false, vs_bot := false) -> void:
 	rng.randomize()
 	duel = duel_mode
-	humans = 2 if duel else 1
+	humans = 1 if (not duel or vs_bot) else 2
 	cols = DUEL_COLS if duel else COLS
 	rows = DUEL_ROWS if duel else ROWS
 	grid.resize(cols * rows)
@@ -66,6 +78,10 @@ func setup(bot_count: int, level := 1, duel_mode := false) -> void:
 	_seen.resize(cols * rows)
 	_seen.fill(0)
 	_stamp = 0
+	for a: PackedInt32Array in [_v_seen, _v_dist, _v_owner, _v_queue]:
+		a.resize(cols * rows)
+	_v_seen.fill(0)
+	_v_stamp = 0
 	bikes.clear()
 	_turns = [[], []]
 	elapsed = 0.0
@@ -86,7 +102,7 @@ func setup(bot_count: int, level := 1, duel_mode := false) -> void:
 		else:
 			bike.dir = Vector2i(0, signi(roundi(tangent.y * 10)))
 		bike.color = COLORS[i]
-		bike.level = level
+		bike.level = 3 if (duel and vs_bot and i == 1) else level
 		if duel and i == 1:
 			# En duel, le joueur 2 est le reflet exact du joueur 1 (demi-tour
 			# autour du centre) : même distance aux murs, partie équitable.
@@ -154,6 +170,7 @@ func _tick() -> void:
 	for p in humans:
 		if bikes[p].alive and not _turns[p].is_empty():
 			_turn(bikes[p], _turns[p].pop_front())
+	_tick_usec = 0
 	for i in range(humans, bikes.size()):
 		if bikes[i].alive:
 			_think(bikes[i])
@@ -203,9 +220,31 @@ func _kill(i: int) -> void:
 ## têtes adverses et tourne parfois au hasard. Le bot facile voit moins loin et
 ## fait plus de bêtises. Le difficile : voir _think_hard.
 func _think(bike: Bike) -> void:
+	var t0 := Time.get_ticks_usec()
+	_think_level(bike)
+	var spent := Time.get_ticks_usec() - t0
+	think_usec += spent
+	_tick_usec += spent
+
+
+func _think_level(bike: Bike) -> void:
+	if bike.level >= 3:
+		# Garde-fou pour l'iPhone : si les bots ont déjà beaucoup calculé
+		# pendant ce pas (arène pleine d'experts), celui-ci joue comme le
+		# bot difficile : pas plus lent que le niveau difficile, jamais plus faible.
+		if _tick_usec > EXPERT_BUDGET:
+			_think_hard(bike)
+		else:
+			_think_expert(bike)
+		return
 	if bike.level >= 2:
 		_think_hard(bike)
 		return
+	_think_normal(bike)
+
+
+## Bot facile ou normal (voir _think).
+func _think_normal(bike: Bike) -> void:
 	var easy := bike.level == 0
 	var best_side := 0
 	var best_score := -INF
@@ -258,6 +297,145 @@ func _think_hard(bike: Bike) -> void:
 			best_side = side
 	if best_side != 0:
 		_turn(bike, best_side)
+
+
+## Bot expert, inspiré des meilleurs bots Tron (Google AI Challenge 2010, Tron
+## Battle de CodinGame) : il ne regarde pas seulement la place libre, il se bat
+## pour le territoire. Contre l'adversaire le plus proche, il essaie ses 3 coups,
+## et pour chacun les 3 réponses de l'adversaire (minimax sur 2 coups) ; chaque
+## position est notée par le diagramme de Voronoi : les cases qu'il atteint avant
+## l'adversaire, moins celles que l'adversaire atteint avant lui.
+## Loin de tout le monde, ou une fois séparé (chacun dans sa zone), il joue comme
+## le bot difficile, qui remplit très bien sa zone en longeant les murs.
+func _think_expert(bike: Bike) -> void:
+	var opp: Bike = null
+	var best_dist := EXPERT_RANGE + 1
+	for other in bikes:
+		if other != bike and other.alive:
+			var d := absi(other.pos.x - bike.pos.x) + absi(other.pos.y - bike.pos.y)
+			if d < best_dist:
+				best_dist = d
+				opp = other
+	if opp == null:
+		_think_hard(bike)
+		return
+	_voronoi(bike.pos, opp.pos)
+	if not _v_touch:
+		_think_hard(bike)   # séparés : il ne reste qu'à bien remplir sa zone
+		return
+	var best_side := 0
+	var best_score := -INF
+	for side: int in [0, 1, -1]:
+		var dir := bike.dir if side == 0 else _rotated(bike.dir, side)
+		var mine := bike.pos + dir
+		if not _free(mine):
+			continue
+		var worst := INF
+		for oside: int in [0, 1, -1]:
+			var odir := opp.dir if oside == 0 else _rotated(opp.dir, oside)
+			var theirs := opp.pos + odir
+			var value: float
+			if theirs == mine:
+				value = -400.0                  # face à face : les deux explosent
+			elif not _free(theirs):
+				continue                        # l'adversaire ne jouera pas ça
+			else:
+				value = float(_voronoi(mine, theirs))
+			worst = minf(worst, value)
+		if worst == INF:
+			worst = 2000.0                      # l'adversaire n'a plus aucune issue
+		var score := worst + rng.randf() * 0.5
+		if side == 0:
+			score += 1.0
+		if _near_head_except(bike, opp, mine):
+			score -= 300.0
+		if score > best_score:
+			best_score = score
+			best_side = side
+	if best_side != 0:
+		_turn(bike, best_side)
+
+
+## Voronoi : on part des deux têtes à la fois ; chaque case libre revient à celui
+## qui l'atteint en premier (à égalité : à personne). Renvoie mes cases moins les
+## siennes. Les deux cases de départ sont considérées comme occupées par chacun.
+## Met aussi _v_touch à vrai si les deux zones se touchent.
+func _voronoi(a: Vector2i, b: Vector2i) -> int:
+	_v_stamp += 1
+	var s := _v_stamp
+	_v_touch = false
+	var head := 0
+	var tail := 0
+	var mine := 0
+	var theirs := 0
+	var starts := [a, b]
+	for k in 2:
+		var cell: Vector2i = starts[k]
+		var i := _index(cell)
+		_v_seen[i] = s
+		_v_dist[i] = 0
+		_v_owner[i] = k + 1
+		_v_queue[tail] = i
+		tail += 1
+	var size := grid.size()
+	while head < tail and tail < VORONOI_LIMIT:
+		var i := _v_queue[head]
+		head += 1
+		var owner := _v_owner[i]
+		if owner == 3:
+			continue
+		var d := _v_dist[i] + 1
+		var x := i % cols
+		# Les 4 voisins, écrits à la main : c'est la boucle la plus chaude du jeu
+		for k in 4:
+			var n: int
+			if k == 0:
+				n = i - cols
+				if n < 0:
+					continue
+			elif k == 1:
+				n = i + cols
+				if n >= size:
+					continue
+			elif k == 2:
+				if x == 0:
+					continue
+				n = i - 1
+			else:
+				if x == cols - 1:
+					continue
+				n = i + 1
+			if _v_seen[n] == s:
+				var other := _v_owner[n]
+				if other != owner:
+					_v_touch = true
+					if _v_dist[n] == d and other != 3:
+						# atteinte en même temps par les deux : à personne
+						if other == 1:
+							mine -= 1
+						else:
+							theirs -= 1
+						_v_owner[n] = 3
+				continue
+			if grid[n] != 0:
+				continue
+			_v_seen[n] = s
+			_v_dist[n] = d
+			_v_owner[n] = owner
+			_v_queue[tail] = n
+			tail += 1
+			if owner == 1:
+				mine += 1
+			else:
+				theirs += 1
+	return mine - theirs
+
+
+func _near_head_except(bike: Bike, ignored: Bike, cell: Vector2i) -> bool:
+	for other in bikes:
+		if other != bike and other != ignored and other.alive and absi(other.pos.x - cell.x) + absi(other.pos.y - cell.y) <= 1:
+			return true
+	return false
 
 
 func _near_head(bike: Bike, cell: Vector2i) -> bool:
