@@ -258,7 +258,7 @@ func show_menu() -> void:
 	else:
 		_add_survival_picker()
 		var best := _format_time(_survival_best()) if _survival_best() > 0.0 else "--"
-		_add_message("Record : %s" % best, 18, GREEN)
+		_add_message("Record personnel : %s" % best, 18, GREEN)
 	start_button = _add_button("", start_game)
 	start_button.custom_minimum_size.x = 260
 	if mode == Mode.LABYRINTH:
@@ -608,9 +608,9 @@ func _lose(cause: String) -> void:
 		else:
 			survival_record = elapsed
 		_save_records()
-		_add_message("NOUVEAU RECORD !" + old, 18, ORANGE)
+		_add_message("NOUVEAU RECORD PERSONNEL !" + old, 18, ORANGE)
 	else:
-		_add_message("Record : %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
+		_add_message("Record personnel : %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
 	_add_end_buttons()
 
 
@@ -625,9 +625,9 @@ func _win() -> void:
 		records[level] = elapsed
 		_save_records()
 		var old := "" if previous == INF else "   (ancien : %s)" % _format_time(previous)
-		_add_message("NOUVEAU RECORD !" + old, 18, ORANGE)
+		_add_message("NOUVEAU RECORD PERSONNEL !" + old, 18, ORANGE)
 	else:
-		_add_message("Record : %s   (+%.2f s)" % [_format_time(previous), elapsed - previous], 15, MUTED)
+		_add_message("Record personnel : %s   (+%.2f s)" % [_format_time(previous), elapsed - previous], 15, MUTED)
 	_add_end_buttons()
 
 
@@ -1100,7 +1100,7 @@ func _make_ui() -> void:
 	info_box.add_child(row)
 	speed_label = _add_info(row, "Vitesse", ORANGE)
 	chrono_label = _add_info(row, "Chrono", TEXT)
-	record_label = _add_info(info_box, "Record", GREEN)
+	record_label = _add_info(info_box, "Record personnel", GREEN)
 	# Rallye : sous le record, l'icône du prochain virage, centrée
 	call_box = VBoxContainer.new()
 	call_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
