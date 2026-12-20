@@ -10,6 +10,7 @@ extends Node3D
 const Maze := preload("res://maze.gd")
 const MapView := preload("res://map_view.gd")
 const Corridor := preload("res://corridor.gd")
+const CallIcon := preload("res://call_icon.gd")
 const Arena := preload("res://arena.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
@@ -81,7 +82,9 @@ var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie en solo, en secondes
 var rally := false                 # survie : solo (false) ou rallye (true)
 var rally_record := 0.0            # plus longue survie en rallye
-var call_label: Label              # rallye : annonce du prochain virage
+var call_box: Control             # rallye : annonce du prochain virage...
+var call_icon: CallIcon            # ... son icône
+var call_label: Label              # ... et sa distance
 var music: AudioStreamPlayer       # survie : escalier sans fin (tools/make_music.py)
 var arena_wins := {}               # clé (bots et niveau) -> victoires
 var bot_count := 3
@@ -232,7 +235,7 @@ func start_game() -> void:
 	else:
 		_reset()
 	overlay.hide()
-	call_label.visible = mode == Mode.SURVIVAL and rally
+	call_box.visible = mode == Mode.SURVIVAL and rally
 	if mode == Mode.SURVIVAL:
 		music.pitch_scale = 1.0
 		music.play()
@@ -276,7 +279,7 @@ func load_survival() -> void:
 	level_label.text = "SURVIE · RALLYE" if rally else "SURVIE · SOLO"
 	_show_map(false)
 	_reset()
-	call_label.hide()   # montré au départ, pas sous le menu
+	call_box.hide()   # montré au départ, pas sous le menu
 	_update_call()
 
 
@@ -290,7 +293,7 @@ func _new_level_root() -> void:
 ## En arène, plus de vue 3D ni de panneaux : la vue de dessus prend tout l'écran.
 func _set_arena_layout(on: bool) -> void:
 	arena.visible = on
-	call_label.hide()
+	call_box.hide()
 	get_viewport().disable_3d = on
 	level_label.visible = not on
 	map_panel.visible = not on
@@ -718,15 +721,11 @@ func _update_call() -> void:
 	if not rally or mode != Mode.SURVIVAL:
 		return
 	var next := corridor.next_call(corridor_index)
-	var words: String = "DEMI-TOUR " if next.hairpin else ""
-	words += "GAUCHE" if next.side < 0 else "DROITE"
-	var arrow: String = "<<" if next.hairpin else "<"
-	if next.side > 0:
-		arrow = ">>" if next.hairpin else ">"
+	var color := ORANGE if next.hairpin else CYAN
+	call_icon.show_turn(next.side, next.hairpin, color)
 	var meters := roundi(next.cells * CELL * KMH_PER_UNIT / 3.6)
-	call_label.text = ("%s  %s" % [arrow, words]) if next.side < 0 else ("%s  %s" % [words, arrow])
-	call_label.text += "\n%d m" % meters if next.cells > 0 else "\nMAINTENANT"
-	call_label.add_theme_color_override("font_color", ORANGE if next.hairpin else CYAN)
+	call_label.text = "%d m" % meters if next.cells > 0 else "MAINTENANT"
+	call_label.add_theme_color_override("font_color", color)
 
 
 ## Reconstruit les murs autour de la moto : quelques cases derrière, beaucoup devant.
@@ -878,14 +877,6 @@ func _make_ui() -> void:
 	countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	ui.add_child(countdown_label)
-	call_label = _label("", 30, CYAN, 3)
-	call_label.anchor_right = VIEW_SHARE
-	call_label.offset_top = 34
-	call_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	call_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
-	call_label.add_theme_constant_override("outline_size", 8)
-	call_label.hide()
-	ui.add_child(call_label)
 	turn_buttons.append(_add_turn_button(ui, true, turn_left))
 	turn_buttons.append(_add_turn_button(ui, false, turn_right))
 	_place_turn_zones(VIEW_SHARE)
@@ -905,6 +896,22 @@ func _make_ui() -> void:
 	speed_label = _add_info(row, "Vitesse", ORANGE)
 	chrono_label = _add_info(row, "Chrono", TEXT)
 	record_label = _add_info(info_box, "Record", GREEN)
+	# Rallye : sous le record, l'icône du prochain virage et sa distance
+	call_box = VBoxContainer.new()
+	call_box.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	call_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	call_box.add_theme_constant_override("separation", 4)
+	call_box.hide()
+	info_box.add_child(call_box)
+	call_icon = CallIcon.new()
+	call_icon.custom_minimum_size = Vector2(104, 104)
+	call_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	call_box.add_child(call_icon)
+	call_label = _label("", 20, CYAN, 2)
+	call_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	call_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	call_label.add_theme_constant_override("outline_size", 6)
+	call_box.add_child(call_label)
 
 	# Écran par-dessus le jeu : accueil, game over, victoire
 	overlay = ColorRect.new()
