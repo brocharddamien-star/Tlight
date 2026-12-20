@@ -165,7 +165,7 @@ func _input(event: InputEvent) -> void:
 				return
 	elif event is InputEventKey and event.pressed and not event.echo:
 		# Au clavier : Q / D (AZERTY) pour le joueur 1, flèches pour le joueur 2
-		var keys := {KEY_A: 0, KEY_D: 1, KEY_LEFT: 2, KEY_RIGHT: 3}
+		var keys := {KEY_A: 0, KEY_D: 1, KEY_LEFT: 3, KEY_RIGHT: 2}
 		var key: Key = event.physical_keycode if event.physical_keycode in [KEY_A, KEY_D] else event.keycode
 		if keys.has(key):
 			_duel_turn(keys[key])
@@ -175,7 +175,10 @@ func _input(event: InputEvent) -> void:
 ## Zone k : 0 / 1 = gauche / droite du joueur 1 (bande de gauche),
 ## 2 / 3 = gauche / droite du joueur 2 (bande de droite).
 func _duel_turn(k: int) -> void:
-	arena.queue_turn(1 if k % 2 == 0 else -1, k / 2)
+	var side := 1 if k % 2 == 0 else -1
+	if k / 2 == 1:
+		side = -side   # joueur 2 (bleu) : commandes inversées, haut = droite
+	arena.queue_turn(side, k / 2)
 	var pad := duel_pads[k]
 	pad.modulate = Color(1.8, 1.8, 1.8)
 	create_tween().tween_property(pad, "modulate", Color.WHITE, 0.2)
@@ -464,7 +467,8 @@ func _select_duel_target(n: int) -> void:
 
 ## Une zone de virage du duel. Chaque joueur tient un côté du téléphone :
 ## joueur 1 la bande de gauche, joueur 2 celle de droite. Dans chaque bande,
-## en haut = tourner à gauche, en bas = tourner à droite.
+## joueur 1 : en haut = tourner à gauche, en bas = à droite ;
+## joueur 2 : l'inverse, en haut = à droite, en bas = à gauche.
 func _add_duel_pad(ui: Control, k: int) -> void:
 	var player := k / 2
 	var left := k % 2 == 0
