@@ -20,6 +20,11 @@ enum Mode { LABYRINTH, SURVIVAL, ARENA, DUEL }
 # dans speed_at (x2,3 après 30 s, x4,6 après 60 s).
 const SURVIVAL_SPEED := 10.0
 const SURVIVAL_RAMP := 30.0
+# Sous-mode NIVEAU : 15 niveaux façon rallye, vitesse fixe de 100 km/h x numéro,
+# il faut tenir TRACK_TIME secondes pour réussir.
+const TRACK_LEVELS := 15
+const TRACK_KMH_STEP := 100.0
+const TRACK_TIME := 30.0
 const CORRIDOR_BEHIND := 3   # cases de couloir gardées derrière la moto
 const CORRIDOR_AHEAD := 25   # cases de couloir construites devant elle
 const FLOOR_SIZE := 800.0    # sol du mode survie, qui suit la moto
@@ -82,8 +87,11 @@ var records_path := "user://records.cfg"
 var unlocked := 1                  # niveau ouvert même sans record (voir _load_records)
 var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie en solo, en secondes
-var rally := false                 # survie : solo (false) ou rallye (true)
-var rally_record := 0.0            # plus longue survie en rallye
+var rally := true                  # le couloir annonce ses virages (toujours vrai désormais)
+var track_levels := false          # survie : SURVIE (sans fin) ou NIVEAU (15 niveaux de 30 s)
+var track_level := 1               # niveau choisi en sous-mode NIVEAU
+var track_done := {}               # niveaux réussis en sous-mode NIVEAU
+var rally_record := 0.0            # plus longue survie (sous-mode SURVIE, virages annoncés)
 var call_box: Control             # rallye : annonce du prochain virage...
 var call_icon: CallIcon            # ... avec son icône
 var music: AudioStreamPlayer       # survie : escalier sans fin (tools/make_music.py)
@@ -236,9 +244,9 @@ func show_menu() -> void:
 	state = State.MENU
 	var subtitle := "Trouve la sortie vite : la moto accélère sans arrêt !"
 	if mode == Mode.SURVIVAL:
-		subtitle = "Un couloir sans fin, de plus en plus vite. Tiens le plus longtemps possible !"
-		if rally:
-			subtitle = "Rallye : le copilote annonce chaque virage, avec des demi-tours. Tiens le coup !"
+		subtitle = "Un couloir sans fin, de plus en plus vite, virages annoncés. Tiens le plus longtemps possible !"
+		if track_levels:
+			subtitle = "Tiens %d secondes à vitesse fixe : 100 km/h au niveau 1, 200 au niveau 2..." % TRACK_TIME
 	elif mode == Mode.ARENA:
 		subtitle = "Une arène vide, des bots, des murs de lumière. Le dernier en vie gagne !"
 	elif mode == Mode.DUEL:
@@ -257,8 +265,11 @@ func show_menu() -> void:
 		_add_duel_picker()
 	else:
 		_add_survival_picker()
-		var best := _format_time(_survival_best()) if _survival_best() > 0.0 else "--"
-		_add_message("Record personnel : %s" % best, 18, GREEN)
+		if track_levels:
+			_add_track_grid()
+		else:
+			var best := _format_time(_survival_best()) if _survival_best() > 0.0 else "--"
+			_add_message("Record personnel : %s" % best, 18, GREEN)
 	start_button = _add_button("", start_game)
 	start_button.custom_minimum_size.x = 260
 	if mode == Mode.LABYRINTH:
@@ -268,7 +279,7 @@ func show_menu() -> void:
 		if mode == Mode.DUEL:
 			start_button.text = "START GAME : DUEL"
 		if mode == Mode.SURVIVAL:
-			start_button.text = "START GAME : RALLYE" if rally else "START GAME : SURVIE SOLO"
+			start_button.text = "START GAME : NIVEAU %d" % track_level if track_levels else "START GAME : SURVIE"
 		start_button.grab_focus()
 
 
@@ -294,7 +305,7 @@ func start_game() -> void:
 	else:
 		_reset()
 	overlay.hide()
-	call_box.visible = mode == Mode.SURVIVAL and rally
+	call_box.visible = mode == Mode.SURVIVAL
 	if mode == Mode.SURVIVAL:
 		music.pitch_scale = 1.0
 		music.play()
@@ -330,12 +341,14 @@ func load_level(number: int) -> void:
 func load_survival() -> void:
 	corridor = Corridor.new(rally)
 	base_speed = SURVIVAL_SPEED
+	if track_levels:
+		base_speed = track_level * TRACK_KMH_STEP / KMH_PER_UNIT
 	ideal_time = SURVIVAL_RAMP
 	_set_arena_layout(false)
 	_new_level_root()
 	_make_endless_floor()
 	corridor_root = null
-	level_label.text = "SURVIE · RALLYE" if rally else "SURVIE · SOLO"
+	level_label.text = "NIVEAU %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_level * TRACK_KMH_STEP)] if track_levels else "SURVIE"
 	_show_map(false)
 	_reset()
 	call_box.hide()   # montré au départ, pas sous le menu
@@ -378,12 +391,17 @@ func _show_map(visible_map: bool) -> void:
 
 ## Vitesse après un certain temps de jeu : elle monte de plus en plus vite.
 func speed_at(time: float) -> float:
+	if mode == Mode.SURVIVAL and track_levels:
+		return base_speed   # vitesse fixe, sans accélération
 	var ratio := time / ideal_time
 	return minf(base_speed * (1.0 + ACCEL_A * ratio + ACCEL_B * ratio * ratio), MAX_SPEED)
 
 
 func step(delta: float) -> void:
 	elapsed += delta
+	if mode == Mode.SURVIVAL and track_levels and elapsed >= TRACK_TIME:
+		_win_track()
+		return
 	speed = speed_at(elapsed)
 	if mode == Mode.SURVIVAL:
 		_update_music()
@@ -599,19 +617,41 @@ func _lose(cause: String) -> void:
 		return
 	var message := "%s\nTu as tenu %s, sur %s, jusqu'à %d km/h." % [cause, _format_time(elapsed),
 			_format_distance(distance), roundi(speed * KMH_PER_UNIT)]
+	if track_levels:
+		_show_overlay("GAME OVER", RED, "%s\nTu as tenu %s sur %d s au niveau %d." % [cause,
+				_format_time(elapsed), TRACK_TIME, track_level], 0.75)
+		_add_end_buttons()
+		return
 	_show_overlay("GAME OVER", RED, message, 0.75)
 	var best := _survival_best()
 	if elapsed > best:
 		var old := "" if best == 0.0 else "   (ancien : %s)" % _format_time(best)
-		if rally:
-			rally_record = elapsed
-		else:
-			survival_record = elapsed
+		rally_record = elapsed
 		_save_records()
 		_add_message("NOUVEAU RECORD PERSONNEL !" + old, 18, ORANGE)
 	else:
 		_add_message("Record personnel : %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
 	_add_end_buttons()
+
+
+## Sous-mode NIVEAU : la moto a tenu les 30 secondes.
+func _win_track() -> void:
+	state = State.WON
+	music.stop()
+	var message := "Niveau %d réussi : %d secondes à %d km/h." % [track_level, TRACK_TIME,
+			roundi(track_level * TRACK_KMH_STEP)]
+	if track_level == TRACK_LEVELS:
+		message += "\nBravo, c'était le dernier niveau !"
+	_show_overlay("VICTOIRE !", GREEN, message, 0.9)
+	if not track_done.has(track_level):
+		track_done[track_level] = true
+		_save_records()
+	_add_end_buttons()
+
+
+func next_track_level() -> void:
+	track_level += 1
+	start_game()
 
 
 func _win() -> void:
@@ -651,6 +691,9 @@ func _load_records() -> void:
 			records[1] = file.get_value("labyrinthe", "niveau_1")
 	survival_record = file.get_value("survie", "record", 0.0)
 	rally_record = file.get_value("survie", "rallye", 0.0)
+	for i in range(1, TRACK_LEVELS + 1):
+		if file.get_value("survie_niveaux", "niveau_%d" % i, false):
+			track_done[i] = true
 	if file.has_section("arene"):
 		for key in file.get_section_keys("arene"):
 			arena_wins[key] = file.get_value("arene", key)
@@ -665,6 +708,8 @@ func _save_records() -> void:
 		file.set_value("survie", "record", survival_record)
 	if rally_record > 0.0:
 		file.set_value("survie", "rallye", rally_record)
+	for i: int in track_done:
+		file.set_value("survie_niveaux", "niveau_%d" % i, true)
 	for key: String in arena_wins:
 		file.set_value("arene", key, arena_wins[key])
 	if file.save(records_path) != OK:
@@ -924,7 +969,7 @@ func _follow_corridor() -> bool:
 
 ## Rallye : affiche le prochain virage, et à combien de mètres il est.
 func _update_call() -> void:
-	if not rally or mode != Mode.SURVIVAL:
+	if mode != Mode.SURVIVAL:
 		return
 	var next := corridor.next_call(corridor_index)
 	var colors := {turn = CYAN, hairpin = ORANGE, double = YELLOW, quick = PINK}
@@ -1347,18 +1392,18 @@ func _add_level_picker() -> void:
 		row.add_child(button)
 
 
-## Survie : solo (le couloir habituel) ou rallye (virages annoncés).
+## Survie : SURVIE (sans fin, de plus en plus vite) ou NIVEAU (15 niveaux de 30 s).
 func _add_survival_picker() -> void:
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
-	for entry: Array in [[false, "SOLO"], [true, "RALLYE"]]:
+	for entry: Array in [[false, "SURVIE"], [true, "NIVEAU"]]:
 		var button := Button.new()
 		button.text = entry[1]
 		button.custom_minimum_size = Vector2(140, 38)
 		button.add_theme_font_size_override("font_size", 15)
-		var on: bool = entry[0] == rally
+		var on: bool = entry[0] == track_levels
 		var color := ORANGE if on else MUTED
 		_style_button(button, Color(color, 0.2 if on else 0.04), color, 8)
 		button.pressed.connect(_select_rally.bind(entry[0]))
@@ -1366,12 +1411,61 @@ func _add_survival_picker() -> void:
 
 
 func _select_rally(on: bool) -> void:
-	rally = on
+	track_levels = on
 	show_menu()
 
 
+## Un niveau s'ouvre quand le précédent est réussi.
+func is_track_unlocked(number: int) -> bool:
+	return number == 1 or track_done.has(number - 1) or track_done.has(number)
+
+
+## Sous-mode NIVEAU : les 15 niveaux, en deux rangées.
+func _add_track_grid() -> void:
+	var grid := GridContainer.new()
+	grid.columns = 8
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	overlay_box.add_child(grid)
+	level_buttons.clear()
+	for i in range(1, TRACK_LEVELS + 1):
+		var button := Button.new()
+		var info := "%d km/h" % roundi(i * TRACK_KMH_STEP)
+		if not is_track_unlocked(i):
+			info = "verrouillé"
+			button.disabled = true
+			button.focus_mode = Control.FOCUS_NONE
+		button.text = "%d\n%s" % [i, info]
+		button.custom_minimum_size = Vector2(86, 44)
+		button.add_theme_font_size_override("font_size", 12)
+		button.pressed.connect(_select_track_level.bind(i))
+		grid.add_child(button)
+		level_buttons.append(button)
+	if not is_track_unlocked(track_level):
+		track_level = 1
+	_color_track_buttons()
+
+
+func _select_track_level(number: int) -> void:
+	if not is_track_unlocked(number):
+		return
+	track_level = number
+	load_survival()
+	_color_track_buttons()
+	start_button.text = "START GAME : NIVEAU %d" % track_level
+	start_button.grab_focus()
+
+
+func _color_track_buttons() -> void:
+	for i in level_buttons.size():
+		var n := i + 1
+		var color := ORANGE if n == track_level else (GREEN if track_done.has(n) else MUTED)
+		_style_button(level_buttons[i], Color(color, 0.2 if n == track_level else 0.05), color, 8)
+
+
 func _survival_best() -> float:
-	return rally_record if rally else survival_record
+	return rally_record
 
 
 func _select_bot_level(n: int) -> void:
@@ -1387,6 +1481,8 @@ func _add_end_buttons() -> void:
 	var buttons: Array[Button] = []
 	if state == State.WON and mode == Mode.LABYRINTH and level < Maze.LEVELS.size():
 		buttons.append(_add_button("NIVEAU SUIVANT", next_level))
+	if state == State.WON and mode == Mode.SURVIVAL and track_levels and track_level < TRACK_LEVELS:
+		buttons.append(_add_button("NIVEAU SUIVANT", next_track_level))
 	buttons.append(_add_button("REJOUER", start_game))
 	buttons.append(_add_button("MENU", show_menu))
 	for button in buttons:
