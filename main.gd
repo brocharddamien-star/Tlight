@@ -82,6 +82,7 @@ var survival_record := 0.0         # plus longue survie en solo, en secondes
 var rally := false                 # survie : solo (false) ou rallye (true)
 var rally_record := 0.0            # plus longue survie en rallye
 var call_label: Label              # rallye : annonce du prochain virage
+var music: AudioStreamPlayer       # survie : escalier sans fin (tools/make_music.py)
 var arena_wins := {}               # clé (bots et niveau) -> victoires
 var bot_count := 3
 var bot_level := 1                 # 0 facile, 1 normal, 2 difficile
@@ -127,8 +128,23 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_update_projection)
 	_update_projection()
 	_load_records()
+	_make_music()
 	level = _first_unbeaten_level()
 	show_menu()
+
+
+## Musique du mode survie : une boucle de 6 s qui semble monter sans fin.
+func _make_music() -> void:
+	music = AudioStreamPlayer.new()
+	music.stream = load("res://music.wav")   # en boucle : voir music.wav.import
+	music.volume_db = -6.0
+	add_child(music)
+
+
+## Plus la moto va vite, plus la musique va vite (et monte).
+func _update_music() -> void:
+	var ratio := speed / base_speed
+	music.pitch_scale = clampf(1.0 + 0.12 * (ratio - 1.0), 1.0, 1.8)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -158,6 +174,7 @@ func _physics_process(delta: float) -> void:
 # --- Déroulement de la partie -------------------------------------------
 
 func show_menu() -> void:
+	music.stop()
 	if mode == Mode.SURVIVAL:
 		load_survival()
 	elif mode == Mode.ARENA:
@@ -216,6 +233,9 @@ func start_game() -> void:
 		_reset()
 	overlay.hide()
 	call_label.visible = mode == Mode.SURVIVAL and rally
+	if mode == Mode.SURVIVAL:
+		music.pitch_scale = 1.0
+		music.play()
 	countdown = COUNTDOWN
 	countdown_label.text = str(ceili(countdown))
 	countdown_label.show()
@@ -295,6 +315,8 @@ func speed_at(time: float) -> float:
 func step(delta: float) -> void:
 	elapsed += delta
 	speed = speed_at(elapsed)
+	if mode == Mode.SURVIVAL:
+		_update_music()
 	distance += speed * delta
 
 	# À grande vitesse, on avance en plusieurs fois pour ne traverser aucun mur
@@ -361,6 +383,7 @@ func _end_arena() -> void:
 
 func _lose(cause: String) -> void:
 	state = State.LOST
+	music.stop()
 	if mode == Mode.LABYRINTH:
 		_show_overlay("GAME OVER", RED, cause, 0.75)
 		_add_end_buttons()

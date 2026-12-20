@@ -9,3 +9,6 @@
 !/main.tscn
 !/*.gd
 !/*.gd.uid
+!/music.wav
+!/music.wav.import
+!/tools/
