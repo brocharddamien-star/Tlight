@@ -22,3 +22,7 @@ window/handheld/orientation=0
 
 renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/gamecenter/plugin.cfg")

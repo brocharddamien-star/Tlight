@@ -11,6 +11,7 @@ const Maze := preload("res://maze.gd")
 const MapView := preload("res://map_view.gd")
 const Corridor := preload("res://corridor.gd")
 const CallIcon := preload("res://call_icon.gd")
+const Leaderboards := preload("res://leaderboards.gd")
 const Arena := preload("res://arena.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
@@ -84,6 +85,7 @@ var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie en solo, en secondes
 var rally := false                 # survie : solo (false) ou rallye (true)
 var rally_record := 0.0            # plus longue survie en rallye
+var leaderboards: Leaderboards     # classements Game Center (sur iPhone)
 var call_box: Control             # rallye : annonce du prochain virage...
 var call_icon: CallIcon            # ... avec son icône
 var music: AudioStreamPlayer       # survie : escalier sans fin (tools/make_music.py)
@@ -138,6 +140,9 @@ func _ready() -> void:
 	_update_projection()
 	_load_records()
 	_make_music()
+	leaderboards = Leaderboards.new()
+	add_child(leaderboards)
+	leaderboards.connected.connect(_post_all_records)
 	level = _first_unbeaten_level()
 	show_menu()
 
@@ -601,6 +606,7 @@ func _lose(cause: String) -> void:
 			_format_distance(distance), roundi(speed * KMH_PER_UNIT)]
 	_show_overlay("GAME OVER", RED, message, 0.75)
 	var best := _survival_best()
+	leaderboards.post_time(Leaderboards.survival_id(rally), elapsed)
 	if elapsed > best:
 		var old := "" if best == 0.0 else "   (ancien : %s)" % _format_time(best)
 		if rally:
@@ -621,6 +627,7 @@ func _win() -> void:
 	if level == Maze.LEVELS.size():
 		message += "\nBravo, c'était le dernier niveau !"
 	_show_overlay("VICTOIRE !", GREEN, message, 0.9)
+	leaderboards.post_time(Leaderboards.maze_id(level), elapsed)
 	if elapsed < previous:
 		records[level] = elapsed
 		_save_records()
@@ -632,6 +639,22 @@ func _win() -> void:
 
 
 # --- Records ------------------------------------------------------------
+
+## Dès la connexion à Game Center, on envoie tous les records personnels
+## (Game Center ne garde que le meilleur : renvoyer un ancien record ne change rien).
+func _post_all_records() -> void:
+	for i: int in records:
+		leaderboards.post_time(Leaderboards.maze_id(i), records[i])
+	leaderboards.post_time(Leaderboards.SURVIVAL_ID, survival_record)
+	leaderboards.post_time(Leaderboards.RALLY_ID, rally_record)
+
+
+## Le classement en ligne qui correspond à la partie en cours.
+func _current_leaderboard() -> String:
+	if mode == Mode.LABYRINTH:
+		return Leaderboards.maze_id(level)
+	return Leaderboards.survival_id(rally)
+
 
 func _load_records() -> void:
 	var file := ConfigFile.new()
@@ -1392,6 +1415,10 @@ func _add_end_buttons() -> void:
 	for button in buttons:
 		button.reparent(row)
 	buttons[0].grab_focus()
+	# Classement Game Center, sous les autres boutons (labyrinthe et survie)
+	if leaderboards.is_available() and mode in [Mode.LABYRINTH, Mode.SURVIVAL]:
+		var board := _add_button("CLASSEMENT", func() -> void: leaderboards.show(_current_leaderboard()))
+		_style_button(board, Color("04141c"), GREEN, 10)
 
 
 func _add_button(text: String, action: Callable) -> Button:
