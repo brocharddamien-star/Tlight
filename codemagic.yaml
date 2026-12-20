@@ -70,7 +70,13 @@ workflows:
       - name: Appliquer la signature
         script: xcode-project use-profiles --project build/Tlight.xcodeproj
       - name: Compiler l'application
-        script: xcode-project build-ipa --project build/Tlight.xcodeproj --scheme Tlight
+        script: |
+          # En cas d'échec, afficher directement les erreurs de Xcode dans le log du build
+          xcode-project build-ipa --project build/Tlight.xcodeproj --scheme Tlight || {
+            echo "===== ERREURS XCODE ====="
+            grep -hE "error:|Undefined symbol|ld: |entitlement|Provisioning profile" /tmp/xcodebuild_logs/*.log | sort -u | head -60
+            exit 1
+          }
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
