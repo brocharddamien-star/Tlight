@@ -1,6 +1,7 @@
 extends Control
 ## Mode arène : vue de dessus, la moto du joueur contre des bots, dans une arène vide.
-## Le dernier en vie gagne. Tout se joue sur une grille : à chaque pas, toutes les
+## Le dernier en vie gagne. Variante duel : deux joueurs face à face sur le même
+## téléphone, sans bot, sur une arène plus petite. Tout se joue sur une grille : à chaque pas, toutes les
 ## motos avancent d'une case en même temps. Une moto détruite libère son mur.
 
 const COLS := 104
@@ -20,6 +21,8 @@ const MUTED := Color("9db4c2")
 const COLORS: Array[Color] = [Color("ff9a3c"), Color("3fe6ff"), Color("ff4dd2"), Color("5dff9a"),
 		Color("ffe14d"), Color("ff4d5e"), Color("a98bff"), Color("f2f6ff")]
 const MAX_BOTS := 7
+const DUEL_COLS := 84
+const DUEL_ROWS := 30
 
 
 class Bike:
@@ -33,35 +36,46 @@ class Bike:
 
 
 var bikes: Array[Bike] = []
+var cols := COLS
+var rows := ROWS
+var duel := false
+var humans := 1                      # les premières motos sont des joueurs
+var margin_y := 0.0                  # duel : place laissée en haut et en bas pour les boutons
+var scores: Array[int] = [0, 0]      # duel : manches gagnées
+var target := 3                      # duel : manches pour gagner
 var grid := PackedInt32Array()       # 0 = libre, sinon numéro de la moto + 1
 var rng := RandomNumberGenerator.new()
 var elapsed := 0.0
 var rate := START_RATE
 var _progress := 0.0                 # part du pas en cours, pour un affichage fluide
-var _turns: Array[int] = []          # virages demandés par le joueur, un par pas
+var _turns: Array = [[], []]         # virages demandés par chaque joueur, un par pas
 var _seen := PackedInt32Array()      # cases déjà vues par _space (numéro d'appel)
 var _stamp := 0
 
 
 ## Place le joueur et les bots en cercle, tous dans le même sens de rotation :
 ## personne ne part face à quelqu'un.
-func setup(bot_count: int, level := 1) -> void:
+func setup(bot_count: int, level := 1, duel_mode := false) -> void:
 	rng.randomize()
-	grid.resize(COLS * ROWS)
+	duel = duel_mode
+	humans = 2 if duel else 1
+	cols = DUEL_COLS if duel else COLS
+	rows = DUEL_ROWS if duel else ROWS
+	grid.resize(cols * rows)
 	grid.fill(0)
-	_seen.resize(COLS * ROWS)
+	_seen.resize(cols * rows)
 	_seen.fill(0)
 	_stamp = 0
 	bikes.clear()
-	_turns.clear()
+	_turns = [[], []]
 	elapsed = 0.0
 	rate = START_RATE
 	_progress = 0.0
-	var count := bot_count + 1
-	var center := Vector2(COLS, ROWS) / 2.0
+	var count := 2 if duel else bot_count + 1
+	var center := Vector2(cols, rows) / 2.0
 	for i in count:
 		var angle := PI / 2.0 + TAU * i / count   # le joueur part en bas
-		var spot := center + Vector2(cos(angle) * COLS, sin(angle) * ROWS) * 0.36
+		var spot := center + Vector2(cos(angle) * cols, sin(angle) * rows) * 0.36
 		var tangent := Vector2(-sin(angle), cos(angle))
 		var bike := Bike.new()
 		bike.pos = Vector2i(spot.round())
@@ -71,16 +85,21 @@ func setup(bot_count: int, level := 1) -> void:
 			bike.dir = Vector2i(0, signi(roundi(tangent.y * 10)))
 		bike.color = COLORS[i]
 		bike.level = level
+		if duel and i == 1:
+			# En duel, le joueur 2 est le reflet exact du joueur 1 (demi-tour
+			# autour du centre) : même distance aux murs, partie équitable.
+			bike.pos = Vector2i(cols - 1, rows - 1) - bikes[0].pos
+			bike.dir = -bikes[0].dir
 		bike.corners.append(bike.pos)
 		grid[_index(bike.pos)] = i + 1
 		bikes.append(bike)
 	queue_redraw()
 
 
-## side = 1 pour gauche, -1 pour droite.
-func queue_turn(side: int) -> void:
-	if _turns.size() < 2:
-		_turns.append(side)
+## side = 1 pour gauche, -1 pour droite ; player = 0 (bas) ou 1 (haut, en duel).
+func queue_turn(side: int, player := 0) -> void:
+	if player < humans and _turns[player].size() < 2:
+		_turns[player].append(side)
 
 
 func step(delta: float) -> void:
@@ -98,7 +117,17 @@ func step(delta: float) -> void:
 
 ## La partie s'arrête quand le joueur meurt, ou quand il ne reste plus de bot.
 func is_over() -> bool:
+	if duel:
+		return bots_alive() + (1 if player_alive() else 0) <= 1
 	return not player_alive() or bots_alive() == 0
+
+
+## Duel : numéro du joueur encore en vie, ou -1 si les deux ont explosé.
+func winner() -> int:
+	for i in bikes.size():
+		if bikes[i].alive:
+			return i
+	return -1
 
 
 func player_alive() -> bool:
@@ -120,9 +149,10 @@ func speed_kmh() -> int:
 # --- Un pas de jeu ------------------------------------------------------
 
 func _tick() -> void:
-	if player_alive() and not _turns.is_empty():
-		_turn(bikes[0], _turns.pop_front())
-	for i in range(1, bikes.size()):
+	for p in humans:
+		if bikes[p].alive and not _turns[p].is_empty():
+			_turn(bikes[p], _turns[p].pop_front())
+	for i in range(humans, bikes.size()):
 		if bikes[i].alive:
 			_think(bikes[i])
 
@@ -261,26 +291,27 @@ func _space(start: Vector2i, limit := LOOKAHEAD) -> int:
 
 
 func _free(cell: Vector2i) -> bool:
-	return cell.x >= 0 and cell.y >= 0 and cell.x < COLS and cell.y < ROWS and grid[_index(cell)] == 0
+	return cell.x >= 0 and cell.y >= 0 and cell.x < cols and cell.y < rows and grid[_index(cell)] == 0
 
 
 func _index(cell: Vector2i) -> int:
-	return cell.y * COLS + cell.x
+	return cell.y * cols + cell.x
 
 
 # --- Dessin -------------------------------------------------------------
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color("02040a"))
-	var s := minf(size.x / COLS, size.y / ROWS)
-	var o := (size - Vector2(COLS, ROWS) * s) / 2.0
-	var board := Rect2(o, Vector2(COLS, ROWS) * s)
+	var room := size - Vector2(0, 2 * margin_y)
+	var s := minf(room.x / cols, room.y / rows)
+	var o := (size - Vector2(cols, rows) * s) / 2.0
+	var board := Rect2(o, Vector2(cols, rows) * s)
 	draw_rect(board, Color("030d14"))
 	var line := Color("0e2f3b")
-	for x in range(4, COLS, 4):
-		draw_line(o + Vector2(x, 0) * s, o + Vector2(x, ROWS) * s, line, 1.0)
-	for y in range(4, ROWS, 4):
-		draw_line(o + Vector2(0, y) * s, o + Vector2(COLS, y) * s, line, 1.0)
+	for x in range(4, cols, 4):
+		draw_line(o + Vector2(x, 0) * s, o + Vector2(x, rows) * s, line, 1.0)
+	for y in range(4, rows, 4):
+		draw_line(o + Vector2(0, y) * s, o + Vector2(cols, y) * s, line, 1.0)
 
 	for bike in bikes:
 		var alpha := 1.0 if bike.alive else bike.fade
@@ -295,13 +326,33 @@ func _draw() -> void:
 		draw_polyline(points, Color(bike.color, 0.9 * alpha), s * 0.5)
 		if bike.alive:
 			draw_circle(points[-1], s * 0.75, bike.color.lightened(0.5))
-			if bike == bikes[0]:   # un anneau blanc pour repérer sa propre moto
+			if bike == bikes[0] and not duel:   # un anneau blanc pour repérer sa propre moto
 				draw_arc(points[-1], s * 1.6, 0.0, TAU, 24, Color.WHITE, 1.5)
 
 	draw_rect(board, CYAN, false, 2.0)
 	if bikes.is_empty():
 		return
 	var font := ThemeDB.fallback_font
+	if duel:
+		_draw_duel_scores(board, font)
+		return
 	var text := "ARÈNE   •   Bots en vie : %d / %d   •   %d km/h   •   %02d:%02d" % [bots_alive(),
 			bikes.size() - 1, speed_kmh(), int(elapsed) / 60, int(elapsed) % 60]
 	draw_string(font, o + Vector2(10, 16), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
+
+
+## Duel : chaque joueur lit son score de son côté, dans la marge à sa droite
+## (celui du haut, à l'envers, dans la marge de gauche).
+func _draw_duel_scores(board: Rect2, font: Font) -> void:
+	var margin := board.position.x
+	var anchors := [Vector2(board.end.x + margin / 2.0, board.end.y), Vector2(margin / 2.0, board.position.y)]
+	for p in 2:
+		var color: Color = COLORS[p] if bikes[p].alive or not is_over() else MUTED
+		draw_set_transform(anchors[p], 0.0 if p == 0 else PI)
+		var name := "JOUEUR %d" % (p + 1)
+		var score := "%d / %d" % [scores[p], target]
+		var w1 := font.get_string_size(name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var w2 := font.get_string_size(score, HORIZONTAL_ALIGNMENT_LEFT, -1, 24).x
+		draw_string(font, Vector2(-w1 / 2.0, -36), name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, color)
+		draw_string(font, Vector2(-w2 / 2.0, -6), score, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, color)
+	draw_set_transform(Vector2.ZERO)

@@ -14,7 +14,7 @@ const CallIcon := preload("res://call_icon.gd")
 const Arena := preload("res://arena.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
-enum Mode { LABYRINTH, SURVIVAL, ARENA }
+enum Mode { LABYRINTH, SURVIVAL, ARENA, DUEL }
 
 # Mode survie : vitesse de départ, et durée qui joue le rôle du « chemin idéal »
 # dans speed_at (x2,3 après 30 s, x4,6 après 60 s).
@@ -90,6 +90,9 @@ var bot_count := 3
 var bot_level := 1                 # 0 facile, 1 normal, 2 difficile
 var arena: Arena
 var turn_buttons: Array[Button] = []
+var duel_target := 3               # duel : manches à gagner (1, 3 ou 5)
+var duel_pads: Array[Control] = [] # duel : gauche J1, droite J1, gauche J2, droite J2
+const DUEL_BAND := 70.0            # duel : hauteur des bandes de boutons, en haut et en bas
 
 var bike: Node3D
 var camera: Camera3D
@@ -149,6 +152,34 @@ func _update_music() -> void:
 	music.pitch_scale = clampf(1.0 + 0.04 * (ratio - 1.0), 1.0, 1.25)
 
 
+## Duel : les deux joueurs touchent l'écran en même temps, donc on lit chaque
+## doigt directement (les boutons normaux n'en suivent qu'un à la fois).
+func _input(event: InputEvent) -> void:
+	if mode != Mode.DUEL or state != State.PLAYING:
+		return
+	if event is InputEventScreenTouch and event.pressed:
+		for k in duel_pads.size():
+			if duel_pads[k].get_global_rect().has_point(event.position):
+				_duel_turn(k)
+				get_viewport().set_input_as_handled()
+				return
+	elif event is InputEventKey and event.pressed and not event.echo:
+		# Au clavier : flèches pour le joueur 1, Q / D (AZERTY) pour le joueur 2
+		var keys := {KEY_LEFT: 0, KEY_RIGHT: 1, KEY_A: 2, KEY_D: 3}
+		var key: Key = event.physical_keycode if event.physical_keycode in [KEY_A, KEY_D] else event.keycode
+		if keys.has(key):
+			_duel_turn(keys[key])
+			get_viewport().set_input_as_handled()
+
+
+## Zone k : 0 / 1 = gauche / droite du joueur 1, 2 / 3 = gauche / droite du joueur 2.
+func _duel_turn(k: int) -> void:
+	arena.queue_turn(1 if k % 2 == 0 else -1, k / 2)
+	var pad := duel_pads[k]
+	pad.modulate = Color(1.8, 1.8, 1.8)
+	create_tween().tween_property(pad, "modulate", Color.WHITE, 0.2)
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_left"):
 		turn_left()
@@ -166,7 +197,7 @@ func _physics_process(delta: float) -> void:
 			countdown_label.hide()
 			state = State.PLAYING
 	elif state == State.PLAYING:
-		if mode == Mode.ARENA:
+		if mode == Mode.ARENA or mode == Mode.DUEL:
 			_step_arena(delta)
 		else:
 			step(delta)
@@ -182,6 +213,9 @@ func show_menu() -> void:
 	elif mode == Mode.ARENA:
 		_set_arena_layout(true)
 		arena.setup(bot_count, bot_level)
+	elif mode == Mode.DUEL:
+		_set_arena_layout(true)
+		_setup_duel_round()
 	else:
 		load_level(level)
 	state = State.MENU
@@ -192,6 +226,8 @@ func show_menu() -> void:
 			subtitle = "Rallye : le copilote annonce chaque virage, avec des demi-tours. Tiens le coup !"
 	elif mode == Mode.ARENA:
 		subtitle = "Une arène vide, des bots, des murs de lumière. Le dernier en vie gagne !"
+	elif mode == Mode.DUEL:
+		subtitle = "À deux, face à face, le téléphone à plat entre vous. Joueur 1 en bas, joueur 2 en haut."
 	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
 	_add_mode_tabs()
 	if mode == Mode.LABYRINTH:
@@ -200,6 +236,8 @@ func show_menu() -> void:
 		_add_bot_picker()
 		_add_level_picker()
 		_add_message(_wins_text(), 15, GREEN)
+	elif mode == Mode.DUEL:
+		_add_duel_picker()
 	else:
 		_add_survival_picker()
 		var best := _format_time(_survival_best()) if _survival_best() > 0.0 else "--"
@@ -210,6 +248,8 @@ func show_menu() -> void:
 		_select_level(level)
 	else:
 		start_button.text = "START GAME : ARÈNE"
+		if mode == Mode.DUEL:
+			start_button.text = "START GAME : DUEL"
 		if mode == Mode.SURVIVAL:
 			start_button.text = "START GAME : RALLYE" if rally else "START GAME : SURVIE SOLO"
 		start_button.grab_focus()
@@ -231,6 +271,9 @@ func start_game() -> void:
 		load_survival()   # un nouveau couloir à chaque partie
 	elif mode == Mode.ARENA:
 		arena.setup(bot_count, bot_level)
+	elif mode == Mode.DUEL:
+		arena.scores = [0, 0]   # nouveau duel
+		_setup_duel_round()
 	else:
 		_reset()
 	overlay.hide()
@@ -292,6 +335,12 @@ func _new_level_root() -> void:
 ## En arène, plus de vue 3D ni de panneaux : la vue de dessus prend tout l'écran.
 func _set_arena_layout(on: bool) -> void:
 	arena.visible = on
+	var duel := on and mode == Mode.DUEL
+	arena.margin_y = DUEL_BAND if duel else 0.0
+	for pad in duel_pads:
+		pad.visible = duel
+	for button in turn_buttons:
+		button.visible = not duel
 	call_box.hide()
 	get_viewport().disable_3d = on
 	level_label.visible = not on
@@ -347,7 +396,101 @@ func step(delta: float) -> void:
 func _step_arena(delta: float) -> void:
 	arena.step(delta)
 	if arena.is_over():
-		_end_arena()
+		if mode == Mode.DUEL:
+			_end_duel_round()
+		else:
+			_end_arena()
+
+
+# --- Duel ---------------------------------------------------------------
+
+func _setup_duel_round() -> void:
+	arena.setup(0, 1, true)
+	arena.target = duel_target
+
+
+func _next_duel_round() -> void:
+	_setup_duel_round()
+	overlay.hide()
+	countdown = COUNTDOWN
+	countdown_label.text = str(ceili(countdown))
+	countdown_label.show()
+	state = State.COUNTDOWN
+
+
+func _end_duel_round() -> void:
+	var w := arena.winner()
+	if w >= 0:
+		arena.scores[w] += 1
+	var score := "Joueur 1 : %d   •   Joueur 2 : %d   (en %d)" % [arena.scores[0], arena.scores[1], duel_target]
+	if w >= 0 and arena.scores[w] >= duel_target:
+		state = State.WON
+		_show_overlay("JOUEUR %d GAGNE LE DUEL !" % (w + 1), Arena.COLORS[w], score, 0.8)
+		_add_end_buttons()
+		return
+	state = State.LOST
+	if w < 0:
+		_show_overlay("ÉGALITÉ", MUTED, "Les deux motos ont explosé : manche nulle.\n" + score, 0.75)
+	else:
+		_show_overlay("MANCHE POUR LE JOUEUR %d" % (w + 1), Arena.COLORS[w], score, 0.75)
+	var next := _add_button("MANCHE SUIVANTE", _next_duel_round)
+	next.grab_focus()
+	_add_button("MENU", show_menu)
+
+
+## Duel : manches gagnantes, 1, 3 ou 5.
+func _add_duel_picker() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row)
+	row.add_child(_label("Victoires pour gagner :", 15, TEXT))
+	for n in [1, 3, 5]:
+		var button := Button.new()
+		button.text = str(n)
+		button.custom_minimum_size = Vector2(56, 44)
+		button.add_theme_font_size_override("font_size", 16)
+		var color := ORANGE if n == duel_target else MUTED
+		_style_button(button, Color(color, 0.2 if n == duel_target else 0.04), color, 8)
+		button.pressed.connect(_select_duel_target.bind(n))
+		row.add_child(button)
+
+
+func _select_duel_target(n: int) -> void:
+	duel_target = n
+	show_menu()
+
+
+## Une zone de virage du duel : une demi-bande en haut ou en bas de l'écran.
+## Le joueur 2 est en face : ses zones sont retournées (sa gauche est à droite de l'écran).
+func _add_duel_pad(ui: Control, k: int) -> void:
+	var player := k / 2
+	var left := k % 2 == 0
+	var on_left_of_screen := left if player == 0 else not left
+	var color: Color = Arena.COLORS[player]
+	var pad := Panel.new()
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pad.add_theme_stylebox_override("panel", _style(Color(color, 0.08), Color(color, 0.6), 1, 12))
+	pad.anchor_left = 0.0 if on_left_of_screen else 0.5
+	pad.anchor_right = 0.5 if on_left_of_screen else 1.0
+	pad.anchor_top = 1.0 if player == 0 else 0.0
+	pad.anchor_bottom = pad.anchor_top
+	pad.offset_left = 6 if on_left_of_screen else 3
+	pad.offset_right = -3 if on_left_of_screen else -6
+	pad.offset_top = -DUEL_BAND + 4 if player == 0 else 4
+	pad.offset_bottom = -4 if player == 0 else DUEL_BAND - 4
+	pad.hide()
+	# Flèche dessinée du point de vue du joueur : pour le joueur 2, tout est tourné d'un demi-tour.
+	var side := 1.0 if left else -1.0
+	var arrow := Line2D.new()
+	arrow.points = PackedVector2Array([Vector2(8 * side, -16), Vector2(-8 * side, 0), Vector2(8 * side, 16)])
+	arrow.width = 5.0
+	arrow.default_color = color
+	arrow.rotation = 0.0 if player == 0 else PI
+	pad.add_child(arrow)
+	pad.resized.connect(func() -> void: arrow.position = pad.size / 2.0)
+	ui.add_child(pad)
+	duel_pads.append(pad)
 
 
 ## Les victoires sont comptées par nombre de bots et par niveau.
@@ -873,6 +1016,8 @@ func _make_ui() -> void:
 	countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	ui.add_child(countdown_label)
+	for k in 4:
+		_add_duel_pad(ui, k)
 	turn_buttons.append(_add_turn_button(ui, true, turn_left))
 	turn_buttons.append(_add_turn_button(ui, false, turn_right))
 	_place_turn_zones(VIEW_SHARE)
@@ -1088,11 +1233,11 @@ func _add_mode_tabs() -> void:
 	row.add_theme_constant_override("separation", 12)
 	overlay_box.add_child(row)
 	mode_buttons.clear()
-	for entry: Array in [[Mode.LABYRINTH, "MODE LABYRINTHE"], [Mode.SURVIVAL, "MODE SURVIE"],
-			[Mode.ARENA, "MODE ARÈNE"]]:
+	for entry: Array in [[Mode.LABYRINTH, "LABYRINTHE"], [Mode.SURVIVAL, "SURVIE"],
+			[Mode.ARENA, "ARÈNE"], [Mode.DUEL, "DUEL"]]:
 		var button := Button.new()
 		button.text = entry[1]
-		button.custom_minimum_size = Vector2(180, 36)
+		button.custom_minimum_size = Vector2(150, 36)
 		button.add_theme_font_size_override("font_size", 15)
 		var color := ORANGE if entry[0] == mode else MUTED
 		_style_button(button, Color(color, 0.15 if entry[0] == mode else 0.03), color, 8)
