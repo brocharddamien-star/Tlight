@@ -133,7 +133,7 @@ func _ready() -> void:
 	show_menu()
 
 
-## Musique du mode survie : une boucle de 6 s qui semble monter sans fin.
+## Musique du mode survie : une boucle lente de 18 s qui semble monter sans fin.
 func _make_music() -> void:
 	music = AudioStreamPlayer.new()
 	music.stream = load("res://music.wav")   # en boucle : voir music.wav.import
@@ -144,7 +144,7 @@ func _make_music() -> void:
 ## Plus la moto va vite, plus la musique va vite (et monte).
 func _update_music() -> void:
 	var ratio := speed / base_speed
-	music.pitch_scale = clampf(1.0 + 0.12 * (ratio - 1.0), 1.0, 1.8)
+	music.pitch_scale = clampf(1.0 + 0.04 * (ratio - 1.0), 1.0, 1.25)
 
 
 func _unhandled_input(event: InputEvent) -> void:
