@@ -481,9 +481,10 @@ func _add_duel_pad(ui: Control, k: int) -> void:
 	pad.offset_top = 4 if left else 26
 	pad.offset_bottom = -26 if left else -4
 	pad.hide()
-	var side := 1.0 if left else -1.0
+	# Flèche vers le haut sur le bouton du haut, vers le bas sur celui du bas
+	var up := -1.0 if left else 1.0
 	var arrow := Line2D.new()
-	arrow.points = PackedVector2Array([Vector2(8 * side, -16), Vector2(-8 * side, 0), Vector2(8 * side, 16)])
+	arrow.points = PackedVector2Array([Vector2(-16, -8 * up), Vector2(0, 8 * up), Vector2(16, -8 * up)])
 	arrow.width = 5.0
 	arrow.default_color = color
 	pad.add_child(arrow)
