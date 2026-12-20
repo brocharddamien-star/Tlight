@@ -78,7 +78,10 @@ var ideal_time := 1.0              # chemin idéal parcouru à la vitesse de dé
 var records_path := "user://records.cfg"
 var unlocked := 1                  # niveau ouvert même sans record (voir _load_records)
 var records := {}                  # niveau -> meilleur temps en secondes
-var survival_record := 0.0         # plus longue survie, en secondes
+var survival_record := 0.0         # plus longue survie en solo, en secondes
+var rally := false                 # survie : solo (false) ou rallye (true)
+var rally_record := 0.0            # plus longue survie en rallye
+var call_label: Label              # rallye : annonce du prochain virage
 var arena_wins := {}               # clé (bots et niveau) -> victoires
 var bot_count := 3
 var bot_level := 1                 # 0 facile, 1 normal, 2 difficile
@@ -166,6 +169,8 @@ func show_menu() -> void:
 	var subtitle := "Trouve la sortie vite : la moto accélère sans arrêt !"
 	if mode == Mode.SURVIVAL:
 		subtitle = "Un couloir sans fin, de plus en plus vite. Tiens le plus longtemps possible !"
+		if rally:
+			subtitle = "Rallye : le copilote annonce chaque virage, avec des demi-tours. Tiens le coup !"
 	elif mode == Mode.ARENA:
 		subtitle = "Une arène vide, des bots, des murs de lumière. Le dernier en vie gagne !"
 	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
@@ -177,14 +182,17 @@ func show_menu() -> void:
 		_add_level_picker()
 		_add_message(_wins_text(), 15, GREEN)
 	else:
-		var best := _format_time(survival_record) if survival_record > 0.0 else "--"
+		_add_survival_picker()
+		var best := _format_time(_survival_best()) if _survival_best() > 0.0 else "--"
 		_add_message("Record : %s" % best, 18, GREEN)
 	start_button = _add_button("", start_game)
 	start_button.custom_minimum_size.x = 260
 	if mode == Mode.LABYRINTH:
 		_select_level(level)
 	else:
-		start_button.text = "START GAME : SURVIE" if mode == Mode.SURVIVAL else "START GAME : ARÈNE"
+		start_button.text = "START GAME : ARÈNE"
+		if mode == Mode.SURVIVAL:
+			start_button.text = "START GAME : RALLYE" if rally else "START GAME : SURVIE SOLO"
 		start_button.grab_focus()
 
 
@@ -207,6 +215,7 @@ func start_game() -> void:
 	else:
 		_reset()
 	overlay.hide()
+	call_label.visible = mode == Mode.SURVIVAL and rally
 	countdown = COUNTDOWN
 	countdown_label.text = str(ceili(countdown))
 	countdown_label.show()
@@ -237,16 +246,18 @@ func load_level(number: int) -> void:
 
 ## Mode survie : un couloir tout neuf, construit au fur et à mesure.
 func load_survival() -> void:
-	corridor = Corridor.new()
+	corridor = Corridor.new(rally)
 	base_speed = SURVIVAL_SPEED
 	ideal_time = SURVIVAL_RAMP
 	_set_arena_layout(false)
 	_new_level_root()
 	_make_endless_floor()
 	corridor_root = null
-	level_label.text = "SURVIE"
+	level_label.text = "SURVIE · RALLYE" if rally else "SURVIE · SOLO"
 	_show_map(false)
 	_reset()
+	call_label.hide()   # montré au départ, pas sous le menu
+	_update_call()
 
 
 func _new_level_root() -> void:
@@ -259,6 +270,7 @@ func _new_level_root() -> void:
 ## En arène, plus de vue 3D ni de panneaux : la vue de dessus prend tout l'écran.
 func _set_arena_layout(on: bool) -> void:
 	arena.visible = on
+	call_label.hide()
 	get_viewport().disable_3d = on
 	level_label.visible = not on
 	map_panel.visible = not on
@@ -356,13 +368,17 @@ func _lose(cause: String) -> void:
 	var message := "%s\nTu as tenu %s, sur %s, jusqu'à %d km/h." % [cause, _format_time(elapsed),
 			_format_distance(distance), roundi(speed * KMH_PER_UNIT)]
 	_show_overlay("GAME OVER", RED, message, 0.75)
-	if elapsed > survival_record:
-		var old := "" if survival_record == 0.0 else "   (ancien : %s)" % _format_time(survival_record)
-		survival_record = elapsed
+	var best := _survival_best()
+	if elapsed > best:
+		var old := "" if best == 0.0 else "   (ancien : %s)" % _format_time(best)
+		if rally:
+			rally_record = elapsed
+		else:
+			survival_record = elapsed
 		_save_records()
 		_add_message("NOUVEAU RECORD !" + old, 18, ORANGE)
 	else:
-		_add_message("Record : %s   (%.2f s)" % [_format_time(survival_record), elapsed - survival_record], 15, MUTED)
+		_add_message("Record : %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
 	_add_end_buttons()
 
 
@@ -402,6 +418,7 @@ func _load_records() -> void:
 		if file.has_section_key("labyrinthe", "niveau_1"):
 			records[1] = file.get_value("labyrinthe", "niveau_1")
 	survival_record = file.get_value("survie", "record", 0.0)
+	rally_record = file.get_value("survie", "rallye", 0.0)
 	if file.has_section("arene"):
 		for key in file.get_section_keys("arene"):
 			arena_wins[key] = file.get_value("arene", key)
@@ -414,6 +431,8 @@ func _save_records() -> void:
 		file.set_value(MAZE_SECTION, "niveau_%d" % i, records[i])
 	if survival_record > 0.0:
 		file.set_value("survie", "record", survival_record)
+	if rally_record > 0.0:
+		file.set_value("survie", "rallye", rally_record)
 	for key: String in arena_wins:
 		file.set_value("arene", key, arena_wins[key])
 	if file.save(records_path) != OK:
@@ -667,7 +686,24 @@ func _follow_corridor() -> bool:
 	if i > corridor_index:
 		corridor_index = i
 		_build_corridor()
+		_update_call()
 	return true
+
+
+## Rallye : affiche le prochain virage, et à combien de mètres il est.
+func _update_call() -> void:
+	if not rally or mode != Mode.SURVIVAL:
+		return
+	var next := corridor.next_call(corridor_index)
+	var words: String = "DEMI-TOUR " if next.hairpin else ""
+	words += "GAUCHE" if next.side < 0 else "DROITE"
+	var arrow: String = "<<" if next.hairpin else "<"
+	if next.side > 0:
+		arrow = ">>" if next.hairpin else ">"
+	var meters := roundi(next.cells * CELL * KMH_PER_UNIT / 3.6)
+	call_label.text = ("%s  %s" % [arrow, words]) if next.side < 0 else ("%s  %s" % [words, arrow])
+	call_label.text += "\n%d m" % meters if next.cells > 0 else "\nMAINTENANT"
+	call_label.add_theme_color_override("font_color", ORANGE if next.hairpin else CYAN)
 
 
 ## Reconstruit les murs autour de la moto : quelques cases derrière, beaucoup devant.
@@ -819,6 +855,14 @@ func _make_ui() -> void:
 	countdown_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	countdown_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	ui.add_child(countdown_label)
+	call_label = _label("", 30, CYAN, 3)
+	call_label.anchor_right = VIEW_SHARE
+	call_label.offset_top = 34
+	call_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	call_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	call_label.add_theme_constant_override("outline_size", 8)
+	call_label.hide()
+	ui.add_child(call_label)
 	turn_buttons.append(_add_turn_button(ui, true, turn_left))
 	turn_buttons.append(_add_turn_button(ui, false, turn_right))
 	_place_turn_zones(VIEW_SHARE)
@@ -1073,6 +1117,33 @@ func _add_level_picker() -> void:
 		row.add_child(button)
 
 
+## Survie : solo (le couloir habituel) ou rallye (virages annoncés).
+func _add_survival_picker() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	overlay_box.add_child(row)
+	for entry: Array in [[false, "SOLO"], [true, "RALLYE"]]:
+		var button := Button.new()
+		button.text = entry[1]
+		button.custom_minimum_size = Vector2(140, 38)
+		button.add_theme_font_size_override("font_size", 15)
+		var on: bool = entry[0] == rally
+		var color := ORANGE if on else MUTED
+		_style_button(button, Color(color, 0.2 if on else 0.04), color, 8)
+		button.pressed.connect(_select_rally.bind(entry[0]))
+		row.add_child(button)
+
+
+func _select_rally(on: bool) -> void:
+	rally = on
+	show_menu()
+
+
+func _survival_best() -> float:
+	return rally_record if rally else survival_record
+
+
 func _select_bot_level(n: int) -> void:
 	bot_level = n
 	show_menu()
@@ -1142,9 +1213,10 @@ func _update_infos() -> void:
 	chrono_label.text = _format_time(elapsed)
 	if mode == Mode.SURVIVAL:
 		# En survie, le chrono passe au vert quand on bat son record
-		var better := survival_record > 0.0 and elapsed > survival_record
+		var best := _survival_best()
+		var better := best > 0.0 and elapsed > best
 		chrono_label.add_theme_color_override("font_color", GREEN if better else TEXT)
-		record_label.text = _format_time(survival_record) if survival_record > 0.0 else "--"
+		record_label.text = _format_time(best) if best > 0.0 else "--"
 		return
 	# Le chrono passe au rouge dès que le record n'est plus battable
 	var beaten: bool = elapsed > records.get(level, INF)
