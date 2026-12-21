@@ -12,6 +12,7 @@ const MapView := preload("res://map_view.gd")
 const Corridor := preload("res://corridor.gd")
 const CallIcon := preload("res://call_icon.gd")
 const Arena := preload("res://arena.gd")
+const Leaderboards := preload("res://leaderboards.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
 enum Mode { LABYRINTH, SURVIVAL, ARENA, DUEL }
@@ -99,6 +100,7 @@ var arena_wins := {}               # clé (bots et niveau) -> victoires
 var bot_count := 3
 var bot_level := 1                 # 0 facile, 1 normal, 2 difficile, 3 expert
 var arena: Arena
+var leaderboards: Leaderboards     # classements Game Center (iPhone)
 var turn_buttons: Array[Button] = []
 var duel_target := 3               # duel : manches à gagner (1, 3 ou 5)
 var duel_pads: Array[Control] = [] # duel : gauche J1, droite J1, gauche J2, droite J2
@@ -146,6 +148,9 @@ func _ready() -> void:
 	_update_projection()
 	_load_records()
 	_make_music()
+	leaderboards = Leaderboards.new()
+	add_child(leaderboards)
+	leaderboards.connected.connect(_on_game_center)
 	level = _first_unbeaten_level()
 	show_menu()
 
@@ -231,6 +236,7 @@ func _physics_process(delta: float) -> void:
 
 func show_menu() -> void:
 	music.stop()
+	leaderboards.show_access_point(true)
 	if mode == Mode.SURVIVAL:
 		load_survival()
 	elif mode == Mode.ARENA:
@@ -305,6 +311,7 @@ func start_game() -> void:
 	else:
 		_reset()
 	overlay.hide()
+	leaderboards.show_access_point(false)
 	call_box.visible = mode == Mode.SURVIVAL
 	if mode == Mode.SURVIVAL:
 		music.pitch_scale = 1.0
@@ -581,6 +588,7 @@ func _end_arena() -> void:
 		state = State.WON
 		arena_wins[_wins_key()] = arena_wins.get(_wins_key(), 0) + 1
 		_save_records()
+		_post_scores()
 		_show_overlay("VICTOIRE !", GREEN, "Dernier en vie face à %d bot%s, en %s." % [bot_count, plural,
 				_format_time(arena.elapsed)], 0.75)
 	elif arena.bots_alive() == 0:
@@ -614,6 +622,7 @@ func _lose(cause: String) -> void:
 		var old := "" if best == 0.0 else "   (ancien : %s)" % _format_time(best)
 		rally_record = elapsed
 		_save_records()
+		_post_scores()
 		_add_message("NOUVEAU RECORD PERSONNEL !" + old, 18, ORANGE)
 	else:
 		_add_message("Record personnel : %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
@@ -632,6 +641,7 @@ func _win_track() -> void:
 	if not track_done.has(track_level):
 		track_done[track_level] = true
 		_save_records()
+		_post_scores()
 	_add_end_buttons()
 
 
@@ -650,6 +660,7 @@ func _win() -> void:
 	if elapsed < previous:
 		records[level] = elapsed
 		_save_records()
+		_post_scores()
 		var old := "" if previous == INF else "   (ancien : %s)" % _format_time(previous)
 		_add_message("NOUVEAU RECORD PERSONNEL !" + old, 18, ORANGE)
 	else:
@@ -658,6 +669,35 @@ func _win() -> void:
 
 
 # --- Records ------------------------------------------------------------
+
+## Connexion à Game Center : on envoie tous les records et on montre le bouton
+## Game Center si on est au menu.
+func _on_game_center() -> void:
+	_post_scores()
+	leaderboards.show_access_point(state == State.MENU)
+
+
+## Envoie les quatre scores. Game Center ne garde que le meilleur : renvoyer
+## un score déjà connu ne change rien.
+func _post_scores() -> void:
+	leaderboards.post(Leaderboards.MAZE_LEVELS, records.size())
+	leaderboards.post(Leaderboards.RALLY_TIME, roundi(rally_record * 100.0))
+	leaderboards.post(Leaderboards.RALLY_LEVELS, track_done.size())
+	var expert_wins := 0
+	for key: String in arena_wins:
+		if key.ends_with("_expert"):
+			expert_wins += arena_wins[key]
+	leaderboards.post(Leaderboards.ARENA_EXPERT, expert_wins)
+
+
+## Le classement qui correspond au mode joué.
+func _current_leaderboard() -> String:
+	if mode == Mode.LABYRINTH:
+		return Leaderboards.MAZE_LEVELS
+	if mode == Mode.SURVIVAL:
+		return Leaderboards.RALLY_LEVELS if track_levels else Leaderboards.RALLY_TIME
+	return Leaderboards.ARENA_EXPERT
+
 
 func _load_records() -> void:
 	var file := ConfigFile.new()
@@ -1474,6 +1514,10 @@ func _add_end_buttons() -> void:
 	for button in buttons:
 		button.reparent(row)
 	buttons[0].grab_focus()
+	# Classement Game Center du mode joué (pas en duel)
+	if leaderboards.is_available() and mode != Mode.DUEL:
+		var board := _add_button("CLASSEMENT", func() -> void: leaderboards.show(_current_leaderboard()))
+		_style_button(board, Color("04141c"), GREEN, 10)
 
 
 func _add_button(text: String, action: Callable) -> Button:
