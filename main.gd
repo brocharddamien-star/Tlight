@@ -482,22 +482,8 @@ func _end_duel_round() -> void:
 	_add_button("MENU", show_menu)
 
 
-## Duel : manches gagnantes, 1, 3 ou 5.
+## Duel, toujours à deux joueurs : manches gagnantes, 1, 3 ou 5.
 func _add_duel_picker() -> void:
-	var who := HBoxContainer.new()
-	who.alignment = BoxContainer.ALIGNMENT_CENTER
-	who.add_theme_constant_override("separation", 8)
-	overlay_box.add_child(who)
-	for entry: Array in [[false, "2 JOUEURS"], [true, "CONTRE LE BOT EXPERT"]]:
-		var b := Button.new()
-		b.text = entry[1]
-		b.custom_minimum_size = Vector2(240 if entry[0] else 150, 38)
-		b.add_theme_font_size_override("font_size", 15)
-		var on: bool = entry[0] == duel_vs_bot
-		var c := ORANGE if on else MUTED
-		_style_button(b, Color(c, 0.2 if on else 0.04), c, 8)
-		b.pressed.connect(_select_duel_vs_bot.bind(entry[0]))
-		who.add_child(b)
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)

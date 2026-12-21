@@ -65,8 +65,8 @@ var think_usec := 0                    # temps de calcul cumulé des bots, pour 
 var _tick_usec := 0                    # temps de calcul des bots pendant le pas en cours
 
 
-## Place le joueur et les bots en cercle, tous dans le même sens de rotation :
-## personne ne part face à quelqu'un.
+## Prépare une partie. Les départs changent à chaque fois (voir _place_circle
+## et _place_duel).
 func setup(bot_count: int, level := 1, duel_mode := false, vs_bot := false) -> void:
 	rng.randomize()
 	duel = duel_mode
@@ -88,30 +88,65 @@ func setup(bot_count: int, level := 1, duel_mode := false, vs_bot := false) -> v
 	rate = START_RATE
 	_progress = 0.0
 	var count := 2 if duel else bot_count + 1
-	var center := Vector2(cols, rows) / 2.0
-	for i in count:
-		var angle := PI / 2.0 + TAU * i / count   # le joueur part en bas
-		if duel:
-			angle = PI   # joueur 1 à gauche (le joueur 2 en miroir, plus bas)
-		var spot := center + Vector2(cos(angle) * cols, sin(angle) * rows) * 0.36
-		var tangent := Vector2(-sin(angle), cos(angle))
-		var bike := Bike.new()
-		bike.pos = Vector2i(spot.round())
-		if absf(tangent.x) > absf(tangent.y):
-			bike.dir = Vector2i(signi(roundi(tangent.x * 10)), 0)
-		else:
-			bike.dir = Vector2i(0, signi(roundi(tangent.y * 10)))
-		bike.color = COLORS[i]
-		bike.level = 3 if (duel and vs_bot and i == 1) else level
-		if duel and i == 1:
-			# En duel, le joueur 2 est le reflet exact du joueur 1 (demi-tour
-			# autour du centre) : même distance aux murs, partie équitable.
-			bike.pos = Vector2i(cols - 1, rows - 1) - bikes[0].pos
-			bike.dir = -bikes[0].dir
-		bike.corners.append(bike.pos)
-		grid[_index(bike.pos)] = i + 1
-		bikes.append(bike)
+	if duel:
+		_place_duel()
+	else:
+		_place_circle(count, level)
 	queue_redraw()
+
+
+## Arène : le joueur et les bots en cercle, tous dans le même sens de rotation,
+## donc personne ne part face à quelqu'un. Le cercle tourne d'un angle au hasard,
+## sa taille et le sens de rotation changent aussi, et chacun bouge un peu.
+func _place_circle(count: int, level: int) -> void:
+	var center := Vector2(cols, rows) / 2.0
+	var offset := rng.randf() * TAU
+	var radius := rng.randf_range(0.28, 0.40)
+	var turn := 1.0 if rng.randf() < 0.5 else -1.0
+	for i in count:
+		var angle := offset + TAU * (i + rng.randf_range(-0.15, 0.15)) / count
+		var spot := center + Vector2(cos(angle) * cols, sin(angle) * rows) * radius
+		var tangent := Vector2(-sin(angle), cos(angle)) * turn
+		var pos := Vector2i(spot.round())
+		while grid[_index(pos)] != 0:   # deux départs sur la même case : on décale
+			pos.x = (pos.x + 1) % cols
+		var dir := Vector2i(signi(roundi(tangent.x * 10)), 0)
+		if absf(tangent.x) <= absf(tangent.y):
+			dir = Vector2i(0, signi(roundi(tangent.y * 10)))
+		_add_bike(i, pos, dir, level)
+
+
+## Duel : le joueur 1 part d'une case au hasard dans la moitié gauche, dans un
+## sens au hasard, avec de la place devant lui. Le joueur 2 est son reflet exact
+## (demi-tour autour du centre) : même distance aux murs, partie équitable.
+func _place_duel() -> void:
+	var dirs: Array[Vector2i] = [Vector2i.UP, Vector2i.DOWN, Vector2i.LEFT, Vector2i.RIGHT]
+	var pos := Vector2i(cols / 4, rows / 2)
+	var dir := Vector2i.UP
+	for attempt in 100:
+		pos = Vector2i(rng.randi_range(cols * 15 / 100, cols * 40 / 100),
+				rng.randi_range(rows * 20 / 100, rows * 80 / 100))
+		dir = dirs[rng.randi() % 4]
+		var mirror := Vector2i(cols - 1, rows - 1) - pos
+		var ahead := pos + dir * 8   # au moins 8 cases libres devant
+		var room := ahead.x >= 2 and ahead.x < cols - 2 and ahead.y >= 2 and ahead.y < rows - 2
+		# Pas de face-à-face : sur la même ligne (ou colonne), personne ne fonce vers l'autre
+		var facing := (pos.y == mirror.y and dir.y == 0) or (pos.x == mirror.x and dir.x == 0)
+		if room and not facing:
+			break
+	_add_bike(0, pos, dir, 1)
+	_add_bike(1, Vector2i(cols - 1, rows - 1) - pos, -dir, 1)
+
+
+func _add_bike(i: int, pos: Vector2i, dir: Vector2i, level: int) -> void:
+	var bike := Bike.new()
+	bike.pos = pos
+	bike.dir = dir
+	bike.color = COLORS[i]
+	bike.level = level
+	bike.corners.append(bike.pos)
+	grid[_index(bike.pos)] = i + 1
+	bikes.append(bike)
 
 
 ## side = 1 pour gauche, -1 pour droite ; player = 0 (bas) ou 1 (haut, en duel).
