@@ -48,15 +48,36 @@ workflows:
             mkdir -p "$TEMPLATES"
             unzip -q -o -j /tmp/templates.tpz "templates/$TEMPLATE_FILE" templates/version.txt -d "$TEMPLATES"
           fi
-      - name: Installer godot-gamecenter (classements Game Center)
+      - name: Compiler godot-gamecenter (classements Game Center et record mondial)
         script: |
           set -e
-          # Extension Godot pour Game Center d'Onibaku, v1.2.0 (licence MIT), non versionnée dans le dépôt
-          curl -fL --retry 3 -o /tmp/gamecenter.zip \
-            "https://github.com/Gentatsu/godot-gamecenter/releases/download/v1.2.0/godot-gamecenter-1.2.0.zip"
-          echo "c7d764810898555468533d740b4e6d15ecd5feef8d7ff1f43b1c3762ab53b8c3  /tmp/gamecenter.zip" | shasum -a 256 -c -
-          unzip -q -o /tmp/gamecenter.zip -d .
-          test -f addons/godot-gamecenter/godot-gamecenter.gdextension
+          # Extension Game Center d'Onibaku, v1.2.0 (licence MIT), non versionnée dans le dépôt.
+          # Compilée ici avec un ajout, load_top_score (le n°1 mondial) : tools/gamecenter_top_score.patch
+          SRC=/tmp/godot-gamecenter
+          rm -rf "$SRC" && mkdir -p "$SRC/godot-cpp"
+          cd "$SRC"
+          git init -q && git remote add origin https://github.com/Gentatsu/godot-gamecenter
+          git fetch -q --depth 1 origin 656c33d078c7fdd142fb97300541bd81c2c90133 && git checkout -q FETCH_HEAD
+          git apply "$CM_BUILD_DIR/tools/gamecenter_top_score.patch"
+          cd godot-cpp
+          git init -q && git remote add origin https://github.com/godotengine/godot-cpp
+          git fetch -q --depth 1 origin 8f5fd84de8d5f533c5f72bb438e9e5cb8b029137 && git checkout -q FETCH_HEAD
+          cd ..
+          python3 -m venv /tmp/scons-env
+          /tmp/scons-env/bin/pip install -q scons==4.8.1
+          /tmp/scons-env/bin/scons -j"$(sysctl -n hw.ncpu)" platform=ios arch=arm64 target=template_release \
+            api_version=4.7 ios_min_version=17.0
+          # Le jeu n'est exporté qu'en release : la même bibliothèque sert aux deux emplacements
+          for kind in debug release; do
+            F=addons/godot-gamecenter/bin/$kind/GodotGameCenter.framework
+            mkdir -p "$F"
+            cp build/ios/release/GodotGameCenter "$F/GodotGameCenter"
+            sed "s/@NAME@/GodotGameCenter/g" Info.plist.in > "$F/Info.plist"
+          done
+          cd "$CM_BUILD_DIR"
+          rm -rf addons/godot-gamecenter && mkdir -p addons
+          cp -R "$SRC/addons/godot-gamecenter" addons/
+          test -f addons/godot-gamecenter/bin/release/GodotGameCenter.framework/GodotGameCenter
       - name: Installer godot-store-kit (achat de la version complète)
         script: |
           set -e
@@ -88,6 +109,10 @@ workflows:
             grep -hE "error:|Undefined symbol|ld: |entitlement|Provisioning profile" /tmp/xcodebuild_logs/*.log | sort -u | head -60
             exit 1
           }
+          # Droits réellement signés dans l'app (Game Center doit y figurer)
+          rm -rf /tmp/ipa && unzip -q "$(ls build/ios/ipa/*.ipa | head -1)" -d /tmp/ipa
+          echo "===== ENTITLEMENTS ====="
+          codesign -d --entitlements :- /tmp/ipa/Payload/*.app || true
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log

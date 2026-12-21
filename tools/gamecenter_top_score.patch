@@ -1,0 +1,44 @@
+diff --git a/src/game_center.mm b/src/game_center.mm
+index 4d072c7..97e4ddf 100644
+--- a/src/game_center.mm
++++ b/src/game_center.mm
+@@ -67,6 +67,7 @@ protected:
+ 		ClassDB::bind_method(D_METHOD("player_alias"), &GodotGameCenter::player_alias);
+ 		ClassDB::bind_method(D_METHOD("submit_score", "board_id", "score"), &GodotGameCenter::submit_score);
+ 		ClassDB::bind_method(D_METHOD("load_player_score", "board_id"), &GodotGameCenter::load_player_score);
++		ClassDB::bind_method(D_METHOD("load_top_score", "board_id"), &GodotGameCenter::load_top_score);
+ 		ClassDB::bind_method(D_METHOD("report_achievement", "achievement_id", "percent"), &GodotGameCenter::report_achievement, DEFVAL(100.0));
+ 		ClassDB::bind_method(D_METHOD("load_achievements"), &GodotGameCenter::load_achievements);
+ 		ClassDB::bind_method(D_METHOD("reset_achievements"), &GodotGameCenter::reset_achievements);
+@@ -79,6 +80,7 @@ protected:
+ 		ADD_SIGNAL(MethodInfo("authenticated", PropertyInfo(Variant::BOOL, "success"), PropertyInfo(Variant::STRING, "alias"), PropertyInfo(Variant::STRING, "error")));
+ 		ADD_SIGNAL(MethodInfo("score_submitted", PropertyInfo(Variant::STRING, "board_id"), PropertyInfo(Variant::STRING, "error")));
+ 		ADD_SIGNAL(MethodInfo("player_score_loaded", PropertyInfo(Variant::STRING, "board_id"), PropertyInfo(Variant::INT, "score"), PropertyInfo(Variant::INT, "rank"), PropertyInfo(Variant::STRING, "error")));
++		ADD_SIGNAL(MethodInfo("top_score_loaded", PropertyInfo(Variant::STRING, "board_id"), PropertyInfo(Variant::INT, "score"), PropertyInfo(Variant::STRING, "alias"), PropertyInfo(Variant::STRING, "error")));
+ 		ADD_SIGNAL(MethodInfo("achievement_reported", PropertyInfo(Variant::STRING, "achievement_id"), PropertyInfo(Variant::STRING, "error")));
+ 		ADD_SIGNAL(MethodInfo("achievements_loaded", PropertyInfo(Variant::DICTIONARY, "progress"), PropertyInfo(Variant::STRING, "error")));
+ 		ADD_SIGNAL(MethodInfo("achievements_reset", PropertyInfo(Variant::STRING, "error")));
+@@ -130,6 +132,23 @@ public:
+ 		}];
+ 	}
+ 
++	// Tlight: the world's best entry (rank 1, all time). Emits top_score_loaded(board_id, score, alias, error);
++	// score 0 and an empty alias mean nobody has a score yet.
++	void load_top_score(const String &board_id) {
++		String board = board_id;
++		if (!is_authenticated()) return emit_main("top_score_loaded", Array::make(board, 0, String(), "not authenticated"));
++		[GKLeaderboard loadLeaderboardsWithIDs:@[ ns(board) ] completionHandler:^(NSArray<GKLeaderboard *> *boards, NSError *error) {
++			if (error || boards.count == 0) {
++				return emit_main("top_score_loaded", Array::make(board, 0, String(), error ? err(error) : String("no such leaderboard")));
++			}
++			[boards.firstObject loadEntriesForPlayerScope:GKLeaderboardPlayerScopeGlobal timeScope:GKLeaderboardTimeScopeAllTime
++					range:NSMakeRange(1, 1) completionHandler:^(GKLeaderboardEntry *, NSArray<GKLeaderboardEntry *> *entries, NSInteger, NSError *e) {
++						GKLeaderboardEntry *top = entries.count > 0 ? entries.firstObject : nil;
++						emit_main("top_score_loaded", Array::make(board, top ? (int64_t)top.score : 0, gd(top ? top.player.alias : nil), err(e)));
++					}];
++		}];
++	}
++
+ 	void report_achievement(const String &achievement_id, double percent) {
+ 		String ach = achievement_id;
+ 		if (!is_authenticated()) return emit_main("achievement_reported", Array::make(ach, "not authenticated"));

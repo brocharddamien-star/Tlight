@@ -139,6 +139,8 @@ var countdown_label: Label
 var record_label: Label
 var game_center_label: Label     # meilleur score et rang dans Game Center (iPhone)
 var game_center_title: Label
+var world_best_label: Label        # n°1 mondial dans Game Center, avec son pseudo (iPhone)
+var world_best_title: Label
 var chrono_label: Label
 var speed_label: Label
 var overlay: ColorRect
@@ -1325,6 +1327,8 @@ func _make_ui() -> void:
 	record_label = _add_record_row(records_grid, "Personal best:", GREEN)
 	game_center_label = _add_record_row(records_grid, "Game Center:", CYAN)
 	game_center_title = records_grid.get_child(2)
+	world_best_label = _add_record_row(records_grid, "World best:", YELLOW)
+	world_best_title = records_grid.get_child(4)
 	# Rallye : sous le record, l'icône du prochain virage, centrée
 	call_box = VBoxContainer.new()
 	call_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -1788,15 +1792,27 @@ func _update_infos() -> void:
 func _update_game_center_label() -> void:
 	game_center_label.visible = leaderboards.is_supported()
 	game_center_title.visible = game_center_label.visible
+	world_best_label.visible = game_center_label.visible
+	world_best_title.visible = game_center_label.visible
 	var board := _current_leaderboard()
 	var entry := leaderboards.player_score(board)
-	if entry.is_empty():
-		game_center_label.text = "--"
-		return
-	var value := "%d lvl" % entry[0]
+	game_center_label.text = "--"
+	if not entry.is_empty():
+		game_center_label.text = "rank " + _rank_text(entry[1])   # le score est souvent le record personnel
+	var top := leaderboards.top_score(board)
+	world_best_label.text = "--"
+	if not top.is_empty():
+		var alias: String = top[1]
+		if alias.length() > 7:   # la colonne est étroite
+			alias = alias.left(6) + "…"
+		world_best_label.text = _score_text(board, top[0]) + ("" if alias.is_empty() else " · " + alias)
+
+
+## Un score Game Center lisible : temps en rallye survie, nombre de niveaux ailleurs.
+func _score_text(board: String, score: int) -> String:
 	if board == Leaderboards.RALLY_TIME:
-		value = _format_time((entry[0] + 0.5) / 100.0)   # + 0,5 : évite 80,1 s -> 01:20.09
-	game_center_label.text = "%s · %s" % [value, _rank_text(entry[1])]
+		return _format_time((score + 0.5) / 100.0)   # + 0,5 : évite 80,1 s -> 01:20.09
+	return "%d lvl" % score
 
 
 ## 1st, 2nd, 3rd, 4th... 11th, 12th, 13th, 21st...
