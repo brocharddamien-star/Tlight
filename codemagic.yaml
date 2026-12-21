@@ -48,17 +48,15 @@ workflows:
             mkdir -p "$TEMPLATES"
             unzip -q -o -j /tmp/templates.tpz "templates/$TEMPLATE_FILE" templates/version.txt -d "$TEMPLATES"
           fi
-      - name: Installer GameCenterKit (classements Game Center)
+      - name: Installer godot-gamecenter (classements Game Center)
         script: |
           set -e
-          # Extension Godot pour Game Center, v1.0.1 (licence MIT), non versionnée dans le dépôt
+          # Extension Godot pour Game Center d'Onibaku, v1.2.0 (licence MIT), non versionnée dans le dépôt
           curl -fL --retry 3 -o /tmp/gamecenter.zip \
-            "https://github.com/keremvatandas/godot-ios-gamecenter/releases/download/v1.0.1/gamecenter-addon.zip"
-          echo "b27db4e3192d6fa07ec33b6af8d109d6ee4dab5a0b4b0895d23dd5f26e50b92f  /tmp/gamecenter.zip" | shasum -a 256 -c -
+            "https://github.com/Gentatsu/godot-gamecenter/releases/download/v1.2.0/godot-gamecenter-1.2.0.zip"
+          echo "c7d764810898555468533d740b4e6d15ecd5feef8d7ff1f43b1c3762ab53b8c3  /tmp/gamecenter.zip" | shasum -a 256 -c -
           unzip -q -o /tmp/gamecenter.zip -d .
-          test -f addons/gamecenter/gamecenter.gdextension
-          # Active son greffon d'export (il ajoute GameKit au projet Xcode), pour iOS seulement
-          printf '\n[editor_plugins]\n\nenabled=PackedStringArray("res://addons/gamecenter/plugin.cfg")\n' >> project.godot
+          test -f addons/godot-gamecenter/godot-gamecenter.gdextension
       - name: Générer le projet Xcode
         script: |
           set -e

@@ -126,6 +126,8 @@ var info_panel: Control
 var level_label: Label
 var countdown_label: Label
 var record_label: Label
+var game_center_label: Label     # meilleur score et rang dans Game Center (iPhone)
+var game_center_title: Label
 var chrono_label: Label
 var speed_label: Label
 var overlay: ColorRect
@@ -151,7 +153,7 @@ func _ready() -> void:
 	leaderboards = Leaderboards.new()
 	add_child(leaderboards)
 	leaderboards.connected.connect(_on_game_center)
-	leaderboards.failed.connect(_on_game_center_failed)
+	leaderboards.scores_changed.connect(_update_infos)
 	level = _first_unbeaten_level()
 	show_menu()
 
@@ -678,12 +680,6 @@ func _on_game_center() -> void:
 	leaderboards.show_access_point(state == State.MENU)
 
 
-## Le classement n'a pas pu s'ouvrir : on le dit sur l'écran de fin.
-func _on_game_center_failed(error: String) -> void:
-	if overlay.visible:
-		_add_message("Classement indisponible : %s" % error, 13, RED)
-
-
 ## Envoie les quatre scores. Game Center ne garde que le meilleur : renvoyer
 ## un score déjà connu ne change rien.
 func _post_scores() -> void:
@@ -1178,7 +1174,15 @@ func _make_ui() -> void:
 	info_box.add_child(row)
 	speed_label = _add_info(row, "Vitesse", ORANGE)
 	chrono_label = _add_info(row, "Chrono", TEXT)
-	record_label = _add_info(info_box, "Record personnel", GREEN)
+	# Les deux records l'un sous l'autre : « : » alignés, valeurs alignées
+	var records_grid := GridContainer.new()
+	records_grid.columns = 2
+	records_grid.add_theme_constant_override("h_separation", 8)
+	records_grid.add_theme_constant_override("v_separation", 2)
+	info_box.add_child(records_grid)
+	record_label = _add_record_row(records_grid, "Record personnel :", GREEN)
+	game_center_label = _add_record_row(records_grid, "Game Center :", CYAN)
+	game_center_title = records_grid.get_child(2)
 	# Rallye : sous le record, l'icône du prochain virage, centrée
 	call_box = VBoxContainer.new()
 	call_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -1218,6 +1222,17 @@ func _side_panel(ui: Control, top: float, bottom: float, title: String) -> VBoxC
 	panel.add_child(box)
 	box.add_child(_label(title, 11, Color("8fd9ea")))
 	return box
+
+
+## Une ligne de la grille des records : le titre aligné à droite, la valeur à gauche.
+func _add_record_row(grid: GridContainer, title: String, color: Color) -> Label:
+	var name_label := _label(title, 12, MUTED)
+	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	name_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	grid.add_child(name_label)
+	var value := _label("--", 16, color)
+	grid.add_child(value)
+	return value
 
 
 func _add_info(row: BoxContainer, title: String, color: Color) -> Label:
@@ -1580,11 +1595,33 @@ func _update_infos() -> void:
 		var better := best > 0.0 and elapsed > best
 		chrono_label.add_theme_color_override("font_color", GREEN if better else TEXT)
 		record_label.text = _format_time(best) if best > 0.0 else "--"
+		_update_game_center_label()
 		return
 	# Le chrono passe au rouge dès que le record n'est plus battable
 	var beaten: bool = elapsed > records.get(level, INF)
 	chrono_label.add_theme_color_override("font_color", RED if beaten else TEXT)
 	record_label.text = _format_time(records[level]) if records.has(level) else "--"
+	_update_game_center_label()
+
+
+## Score Game Center du mode joué : temps (rallye survie) ou nombre de niveaux,
+## suivi du rang du joueur. Ligne cachée là où Game Center n'existe pas.
+func _update_game_center_label() -> void:
+	game_center_label.visible = leaderboards.is_supported()
+	game_center_title.visible = game_center_label.visible
+	var board := _current_leaderboard()
+	var entry := leaderboards.player_score(board)
+	if entry.is_empty():
+		game_center_label.text = "--"
+		return
+	var value := "%d niv." % entry[0]
+	if board == Leaderboards.RALLY_TIME:
+		value = _format_time((entry[0] + 0.5) / 100.0)   # + 0,5 : évite 80,1 s -> 01:20.09
+	game_center_label.text = "%s · %s" % [value, _rank_text(entry[1])]
+
+
+func _rank_text(rank: int) -> String:
+	return "1er" if rank == 1 else "%de" % rank
 
 
 ## Distance parcourue, avec la même échelle que l'affichage de la vitesse.
