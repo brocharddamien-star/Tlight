@@ -46,7 +46,7 @@ func _draw() -> void:
 	draw_rect(exit_area, GREEN, false, 1.5)
 	var font_size := clampi(int(s * 0.8), 8, 14)
 	draw_string(ThemeDB.fallback_font, Vector2(exit_area.position.x, exit_area.get_center().y + font_size * 0.36),
-			"S", HORIZONTAL_ALIGNMENT_CENTER, exit_area.size.x, font_size, Color.WHITE)
+			"E", HORIZONTAL_ALIGNMENT_CENTER, exit_area.size.x, font_size, Color.WHITE)
 
 	for w in known_walls:
 		draw_line(o + Vector2(w.x, w.y) * s, o + Vector2(w.z, w.w) * s, CYAN, 2.0)

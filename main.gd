@@ -13,6 +13,7 @@ const Corridor := preload("res://corridor.gd")
 const CallIcon := preload("res://call_icon.gd")
 const Arena := preload("res://arena.gd")
 const Leaderboards := preload("res://leaderboards.gd")
+const Store := preload("res://store.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
 enum Mode { LABYRINTH, SURVIVAL, ARENA, DUEL }
@@ -55,6 +56,12 @@ const CAM_DISTANCE := 7.0
 const CAM_HEIGHT := 3.0
 const CAM_FOV := 70.0
 const LEVELS_PER_PAGE := 10
+# Version gratuite (iPhone) : le reste s'achète une fois, voir store.gd
+const FREE_MAZE_LEVELS := 5
+const FREE_TRACK_LEVELS := 5
+const FREE_SURVIVAL_TIME := 60.0
+const FREE_MAX_BOTS := 3
+const FREE_BOT_LEVEL := 1         # jusqu'à NORMAL
 const MAZE_SECTION := "labyrinthe_v2"   # à changer si on modifie les labyrinthes
 const VIEW_SHARE := 2.0 / 3.0   # part de l'écran occupée par la vue 3D
 
@@ -101,6 +108,10 @@ var bot_count := 3
 var bot_level := 1                 # 0 facile, 1 normal, 2 difficile, 3 expert
 var arena: Arena
 var leaderboards: Leaderboards     # classements Game Center (iPhone)
+var store: Store                   # achat de la version complète (iPhone)
+var offer_open := false            # l'écran d'achat est affiché
+var offer_status: Label            # message de l'écran d'achat
+var free_limit_hit := false        # la partie s'arrête à une limite de la version gratuite
 var turn_buttons: Array[Button] = []
 var duel_target := 3               # duel : manches à gagner (1, 3 ou 5)
 var duel_pads: Array[Control] = [] # duel : gauche J1, droite J1, gauche J2, droite J2
@@ -148,7 +159,13 @@ func _ready() -> void:
 	_make_ui()
 	get_viewport().size_changed.connect(_update_projection)
 	_update_projection()
+	store = Store.new()
 	_load_records()
+	add_child(store)
+	store.owned_changed.connect(_on_full_version_changed)
+	store.price_changed.connect(_on_price_changed)
+	store.purchase_done.connect(_on_purchase_done)
+	store.restore_done.connect(_on_restore_done)
 	_make_music()
 	leaderboards = Leaderboards.new()
 	add_child(leaderboards)
@@ -239,6 +256,13 @@ func _physics_process(delta: float) -> void:
 
 func show_menu() -> void:
 	music.stop()
+	if not full_version():
+		bot_count = mini(bot_count, FREE_MAX_BOTS)
+		bot_level = mini(bot_level, FREE_BOT_LEVEL)
+		if not is_unlocked(level):
+			level = _first_unbeaten_level()
+		if not is_track_unlocked(track_level):
+			track_level = 1
 	leaderboards.show_access_point(true)
 	if mode == Mode.SURVIVAL:
 		load_survival()
@@ -251,17 +275,19 @@ func show_menu() -> void:
 	else:
 		load_level(level)
 	state = State.MENU
-	var subtitle := "Trouve la sortie vite : la moto accélère sans arrêt !"
+	var subtitle := "Find the exit fast: your bike never stops speeding up!"
 	if mode == Mode.SURVIVAL:
-		subtitle = "Un couloir sans fin, de plus en plus vite, virages annoncés. Tiens le plus longtemps possible !"
+		subtitle = "An endless corridor, faster and faster, with turns called ahead. Survive as long as you can!"
+		if not full_version():
+			subtitle += "\nFree version: the run stops after one minute."
 		if track_levels:
-			subtitle = "Tiens %d secondes à vitesse fixe : 100 km/h au niveau 1, 200 au niveau 2..." % TRACK_TIME
+			subtitle = "Last %d seconds at a fixed speed: 100 km/h on level 1, 200 on level 2..." % TRACK_TIME
 	elif mode == Mode.ARENA:
-		subtitle = "Une arène vide, des bots, des murs de lumière. Le dernier en vie gagne !"
+		subtitle = "An empty arena, bots, light walls. Last one alive wins!"
 	elif mode == Mode.DUEL:
-		subtitle = "À deux sur le même téléphone : joueur 1 à gauche, joueur 2 à droite."
+		subtitle = "Two players, one phone: player 1 on the left, player 2 on the right."
 		if duel_vs_bot:
-			subtitle = "Contre le bot expert. Bande de gauche : tourner à gauche, bande de droite : à droite."
+			subtitle = "Against the expert bot. Left strip: turn left, right strip: turn right."
 	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
 	_add_mode_tabs()
 	if mode == Mode.LABYRINTH:
@@ -278,21 +304,24 @@ func show_menu() -> void:
 			_add_track_grid()
 		else:
 			var best := _format_time(_survival_best()) if _survival_best() > 0.0 else "--"
-			_add_message("Record personnel : %s" % best, 18, GREEN)
+			_add_message("Personal best: %s" % best, 18, GREEN)
 	start_button = _add_button("", start_game)
 	start_button.custom_minimum_size.x = 260
 	if mode == Mode.LABYRINTH:
 		_select_level(level)
 	else:
-		start_button.text = "START GAME : ARÈNE"
+		start_button.text = "START GAME: ARENA"
 		if mode == Mode.DUEL:
-			start_button.text = "START GAME : DUEL"
+			start_button.text = "START GAME: DUEL"
 		if mode == Mode.SURVIVAL:
-			start_button.text = "START GAME : NIVEAU %d" % track_level if track_levels else "START GAME : SURVIE"
+			start_button.text = "START GAME: LEVEL %d" % track_level if track_levels else "START GAME: SURVIVAL"
 		start_button.grab_focus()
 
 
 func _select_bots(count: int) -> void:
+	if _paid_only(count, FREE_MAX_BOTS):
+		_show_offer()
+		return
 	bot_count = count
 	show_menu()
 
@@ -313,6 +342,7 @@ func start_game() -> void:
 		_setup_duel_round()
 	else:
 		_reset()
+	free_limit_hit = false
 	overlay.hide()
 	leaderboards.show_access_point(false)
 	call_box.visible = mode == Mode.SURVIVAL
@@ -342,7 +372,7 @@ func load_level(number: int) -> void:
 	_make_walls(maze.walls, level_root)
 	_make_exit()
 	map_view.maze = maze
-	level_label.text = "LABYRINTHE %d / %d" % [level, Maze.LEVELS.size()]
+	level_label.text = "MAZE %d / %d" % [level, Maze.LEVELS.size()]
 	_show_map(true)
 	_reset()
 
@@ -358,7 +388,7 @@ func load_survival() -> void:
 	_new_level_root()
 	_make_endless_floor()
 	corridor_root = null
-	level_label.text = "NIVEAU %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_level * TRACK_KMH_STEP)] if track_levels else "SURVIE"
+	level_label.text = "LEVEL %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_level * TRACK_KMH_STEP)] if track_levels else "SURVIVAL"
 	_show_map(false)
 	_reset()
 	call_box.hide()   # montré au départ, pas sous le menu
@@ -412,6 +442,12 @@ func step(delta: float) -> void:
 	if mode == Mode.SURVIVAL and track_levels and elapsed >= TRACK_TIME:
 		_win_track()
 		return
+	if mode == Mode.SURVIVAL and not track_levels and not full_version() and elapsed >= FREE_SURVIVAL_TIME:
+		elapsed = FREE_SURVIVAL_TIME
+		free_limit_hit = true
+		_update_infos()
+		_lose("Free version: survival stops after one minute.")
+		return
 	speed = speed_at(elapsed)
 	if mode == Mode.SURVIVAL:
 		_update_music()
@@ -429,7 +465,7 @@ func step(delta: float) -> void:
 			_win()
 			break
 		if mode == Mode.SURVIVAL and not _follow_corridor():
-			_lose("Demi-tour interdit : le couloir ne va que vers l'avant.")
+			_lose("No U-turns: the corridor only goes forward.")
 			break
 	_erase_old_trail(delta)
 	_update_trail()
@@ -469,25 +505,25 @@ func _end_duel_round() -> void:
 	var w := arena.winner()
 	if w >= 0:
 		arena.scores[w] += 1
-	var names := ["Toi", "Le bot"] if duel_vs_bot else ["Joueur 1", "Joueur 2"]
-	var score := "%s : %d   •   %s : %d   (en %d)" % [names[0], arena.scores[0], names[1], arena.scores[1], duel_target]
+	var names := ["You", "The bot"] if duel_vs_bot else ["Player 1", "Player 2"]
+	var score := "%s: %d   •   %s: %d   (first to %d)" % [names[0], arena.scores[0], names[1], arena.scores[1], duel_target]
 	if w >= 0 and arena.scores[w] >= duel_target:
 		state = State.WON
-		var title := "JOUEUR %d GAGNE LE DUEL !" % (w + 1)
+		var title := "PLAYER %d WINS THE DUEL!" % (w + 1)
 		if duel_vs_bot:
-			title = "TU GAGNES LE DUEL !" if w == 0 else "LE BOT GAGNE LE DUEL"
+			title = "YOU WIN THE DUEL!" if w == 0 else "THE BOT WINS THE DUEL"
 		_show_overlay(title, Arena.COLORS[w], score, 0.8)
 		_add_end_buttons()
 		return
 	state = State.LOST
 	if w < 0:
-		_show_overlay("ÉGALITÉ", MUTED, "Les deux motos ont explosé : manche nulle.\n" + score, 0.75)
+		_show_overlay("DRAW", MUTED, "Both bikes crashed: no winner this round.\n" + score, 0.75)
 	else:
-		var title := "MANCHE POUR LE JOUEUR %d" % (w + 1)
+		var title := "ROUND TO PLAYER %d" % (w + 1)
 		if duel_vs_bot:
-			title = "MANCHE GAGNÉE !" if w == 0 else "MANCHE POUR LE BOT"
+			title = "ROUND WON!" if w == 0 else "ROUND TO THE BOT"
 		_show_overlay(title, Arena.COLORS[w], score, 0.75)
-	var next := _add_button("MANCHE SUIVANTE", _next_duel_round)
+	var next := _add_button("NEXT ROUND", _next_duel_round)
 	next.grab_focus()
 	_add_button("MENU", show_menu)
 
@@ -498,7 +534,7 @@ func _add_duel_picker() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
-	row.add_child(_label("Victoires pour gagner :", 15, TEXT))
+	row.add_child(_label("Wins needed:", 15, TEXT))
 	for n in [1, 3, 5]:
 		var button := Button.new()
 		button.text = str(n)
@@ -579,8 +615,8 @@ func _wins_key() -> String:
 
 func _wins_text() -> String:
 	var many := bot_count > 1
-	var level_name: String = (["faciles", "normaux", "difficiles", "experts"] if many else ["facile", "normal", "difficile", "expert"])[bot_level]
-	return "Victoires contre %d bot%s %s : %d" % [bot_count, "s" if many else "", level_name,
+	var level_name: String = ["easy", "normal", "hard", "expert"][bot_level]
+	return "Wins against %d %s bot%s: %d" % [bot_count, level_name, "s" if many else "",
 			arena_wins.get(_wins_key(), 0)]
 
 
@@ -592,14 +628,14 @@ func _end_arena() -> void:
 		arena_wins[_wins_key()] = arena_wins.get(_wins_key(), 0) + 1
 		_save_records()
 		_post_scores()
-		_show_overlay("VICTOIRE !", GREEN, "Dernier en vie face à %d bot%s, en %s." % [bot_count, plural,
+		_show_overlay("VICTORY!", GREEN, "Last one alive against %d bot%s, in %s." % [bot_count, plural,
 				_format_time(arena.elapsed)], 0.75)
 	elif arena.bots_alive() == 0:
 		state = State.LOST
-		_show_overlay("ÉGALITÉ", ORANGE, "Le dernier bot et toi avez explosé en même temps.", 0.75)
+		_show_overlay("DRAW", ORANGE, "You and the last bot crashed at the same time.", 0.75)
 	else:
 		state = State.LOST
-		_show_overlay("GAME OVER", RED, "Tu finis %de sur %d, après %s." % [arena.bots_alive() + 1, total,
+		_show_overlay("GAME OVER", RED, "You finished %s of %d, after %s." % [_ordinal(arena.bots_alive() + 1), total,
 				_format_time(arena.elapsed)], 0.75)
 	_add_message(_wins_text(), 15, MUTED)
 	_add_end_buttons()
@@ -612,23 +648,26 @@ func _lose(cause: String) -> void:
 		_show_overlay("GAME OVER", RED, cause, 0.75)
 		_add_end_buttons()
 		return
-	var message := "%s\nTu as tenu %s, sur %s, jusqu'à %d km/h." % [cause, _format_time(elapsed),
+	var message := "%s\nYou lasted %s, over %s, up to %d km/h." % [cause, _format_time(elapsed),
 			_format_distance(distance), roundi(speed * KMH_PER_UNIT)]
 	if track_levels:
-		_show_overlay("GAME OVER", RED, "%s\nTu as tenu %s sur %d s au niveau %d." % [cause,
+		_show_overlay("GAME OVER", RED, "%s\nYou lasted %s of %d s on level %d." % [cause,
 				_format_time(elapsed), TRACK_TIME, track_level], 0.75)
 		_add_end_buttons()
 		return
-	_show_overlay("GAME OVER", RED, message, 0.75)
+	if free_limit_hit:
+		_show_overlay("1 MINUTE!", GREEN, message, 0.75)
+	else:
+		_show_overlay("GAME OVER", RED, message, 0.75)
 	var best := _survival_best()
 	if elapsed > best:
-		var old := "" if best == 0.0 else "   (ancien : %s)" % _format_time(best)
+		var old := "" if best == 0.0 else "   (previous: %s)" % _format_time(best)
 		rally_record = elapsed
 		_save_records()
 		_post_scores()
-		_add_message("NOUVEAU RECORD PERSONNEL !" + old, 18, ORANGE)
+		_add_message("NEW PERSONAL BEST!" + old, 18, ORANGE)
 	else:
-		_add_message("Record personnel : %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
+		_add_message("Personal best: %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
 	_add_end_buttons()
 
 
@@ -636,11 +675,14 @@ func _lose(cause: String) -> void:
 func _win_track() -> void:
 	state = State.WON
 	music.stop()
-	var message := "Niveau %d réussi : %d secondes à %d km/h." % [track_level, TRACK_TIME,
+	var message := "Level %d cleared: %d seconds at %d km/h." % [track_level, TRACK_TIME,
 			roundi(track_level * TRACK_KMH_STEP)]
 	if track_level == TRACK_LEVELS:
-		message += "\nBravo, c'était le dernier niveau !"
-	_show_overlay("VICTOIRE !", GREEN, message, 0.9)
+		message += "\nWell done, that was the last level!"
+	elif not is_track_unlocked(track_level + 1):
+		free_limit_hit = true
+		message += "\nThat was the last level of the free version."
+	_show_overlay("VICTORY!", GREEN, message, 0.9)
 	if not track_done.has(track_level):
 		track_done[track_level] = true
 		_save_records()
@@ -656,18 +698,21 @@ func next_track_level() -> void:
 func _win() -> void:
 	state = State.WON
 	var previous: float = records.get(level, INF)
-	var message := "Niveau %d terminé en %s" % [level, _format_time(elapsed)]
+	var message := "Level %d finished in %s" % [level, _format_time(elapsed)]
 	if level == Maze.LEVELS.size():
-		message += "\nBravo, c'était le dernier niveau !"
-	_show_overlay("VICTOIRE !", GREEN, message, 0.9)
+		message += "\nWell done, that was the last level!"
+	elif _paid_only(level + 1, FREE_MAZE_LEVELS):
+		free_limit_hit = true
+		message += "\nThat was the last level of the free version."
+	_show_overlay("VICTORY!", GREEN, message, 0.9)
 	if elapsed < previous:
 		records[level] = elapsed
 		_save_records()
 		_post_scores()
-		var old := "" if previous == INF else "   (ancien : %s)" % _format_time(previous)
-		_add_message("NOUVEAU RECORD PERSONNEL !" + old, 18, ORANGE)
+		var old := "" if previous == INF else "   (previous: %s)" % _format_time(previous)
+		_add_message("NEW PERSONAL BEST!" + old, 18, ORANGE)
 	else:
-		_add_message("Record personnel : %s   (+%.2f s)" % [_format_time(previous), elapsed - previous], 15, MUTED)
+		_add_message("Personal best: %s   (+%.2f s)" % [_format_time(previous), elapsed - previous], 15, MUTED)
 	_add_end_buttons()
 
 
@@ -718,6 +763,7 @@ func _load_records() -> void:
 				unlocked = mini(i + 1, Maze.LEVELS.size())
 		if file.has_section_key("labyrinthe", "niveau_1"):
 			records[1] = file.get_value("labyrinthe", "niveau_1")
+	store.owned = file.get_value("achat", "complet", false)
 	survival_record = file.get_value("survie", "record", 0.0)
 	rally_record = file.get_value("survie", "rallye", 0.0)
 	for i in range(1, TRACK_LEVELS + 1):
@@ -733,6 +779,8 @@ func _save_records() -> void:
 	file.set_value(MAZE_SECTION, "ouvert", unlocked)
 	for i: int in records:
 		file.set_value(MAZE_SECTION, "niveau_%d" % i, records[i])
+	if store.owned:
+		file.set_value("achat", "complet", true)
 	if survival_record > 0.0:
 		file.set_value("survie", "record", survival_record)
 	if rally_record > 0.0:
@@ -747,14 +795,108 @@ func _save_records() -> void:
 
 ## Un niveau s'ouvre quand le précédent est terminé (donc quand il a un record).
 func is_unlocked(number: int) -> bool:
+	if _paid_only(number, FREE_MAZE_LEVELS):
+		return false
 	return number <= unlocked or records.has(number) or records.has(number - 1)
 
 
 func _first_unbeaten_level() -> int:
-	for i in range(unlocked, Maze.LEVELS.size() + 1):
-		if not records.has(i):
+	var last := 1
+	for i in range(1, Maze.LEVELS.size() + 1):
+		if not is_unlocked(i):
+			break
+		last = i
+		if i >= unlocked and not records.has(i):
 			return i
-	return Maze.LEVELS.size()
+	return last
+
+
+# --- Version complète (achat sur iPhone) --------------------------------
+
+## Vrai si tout est ouvert : achat fait, ou appareil sans achat (Android, Linux).
+func full_version() -> bool:
+	return not store.is_supported() or store.owned
+
+
+## Vrai si l'élément numéro n n'est pas dans la version gratuite (free premiers).
+func _paid_only(n: int, free: int) -> bool:
+	return n > free and not full_version()
+
+
+## Écran d'achat : ce que débloque la version complète, ACHETER et RESTAURER.
+func _show_offer() -> void:
+	if full_version():
+		return
+	_show_overlay("FULL VERSION", YELLOW, "All of Tlight, forever, with one purchase:", 0.92)
+	offer_open = true
+	_add_message("Maze: all %d levels\nRally: unlimited survival time and all %d levels\n"
+			% [Maze.LEVELS.size(), TRACK_LEVELS]
+			+ "Arena: up to %d bots, HARD and EXPERT levels" % Arena.MAX_BOTS, 15, TEXT)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	overlay_box.add_child(row)
+	var buy := _add_button("BUY %s" % store.price, _buy)
+	_style_button(buy, Color(YELLOW, 0.12), YELLOW, 10)
+	var buttons: Array[Button] = [buy, _add_button("RESTORE PURCHASE", _restore), _add_button("BACK", show_menu)]
+	for button in buttons:
+		button.reparent(row)
+	buy.grab_focus()
+	offer_status = _label("", 14, MUTED)
+	offer_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	overlay_box.add_child(offer_status)
+
+
+func _buy() -> void:
+	if store.busy:
+		return
+	offer_status.text = "Connecting to the App Store..."
+	store.buy()
+
+
+func _restore() -> void:
+	if store.busy:
+		return
+	offer_status.text = "Looking for your purchase..."
+	store.restore()
+
+
+func _on_full_version_changed() -> void:
+	_save_records()
+	if offer_open or state == State.MENU:
+		show_menu()
+		if full_version():
+			var thanks := _label("Thank you! Everything is unlocked.", 18, GREEN)
+			thanks.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			overlay_box.add_child(thanks)
+			overlay_box.move_child(thanks, 2)
+
+
+func _on_price_changed() -> void:
+	if offer_open:
+		_show_offer()
+
+
+func _on_purchase_done(status: int) -> void:
+	if not offer_open:
+		return
+	if status == Store.OK:
+		offer_status.text = "Purchase complete!"
+	elif status == Store.PENDING:
+		offer_status.text = "Purchase waiting for approval (Family Sharing?)."
+	elif status == Store.CANCELLED:
+		offer_status.text = "Purchase cancelled."
+	else:
+		offer_status.text = "The purchase failed. Please try again later."
+
+
+func _on_restore_done(ok: bool) -> void:
+	if not offer_open or full_version():
+		return
+	if ok:
+		offer_status.text = "Checked. If you already bought the game, everything will unlock."
+	else:
+		offer_status.text = "Can't reach the App Store. Please try again later."
 
 
 # --- Virages et remise à zéro -------------------------------------------
@@ -875,13 +1017,13 @@ func _collision() -> String:
 	for rect in wall_rects:
 		if rect.intersects(front):
 			if mode == Mode.SURVIVAL:
-				return "Tu as percuté un mur du couloir."
-			return "Tu as percuté un mur du labyrinthe."
+				return "You hit a corridor wall."
+			return "You hit a maze wall."
 
 	# Les deux derniers pans partent de la moto : elle ne peut pas les percuter.
 	for i in range(trail_points.size() - 2):
 		if _segment_rect(trail_points[i], trail_points[i + 1], TRAIL_HALF).intersects(front):
-			return "Tu as percuté ton mur de lumière."
+			return "You hit your own light wall."
 	return ""
 
 
@@ -1161,27 +1303,27 @@ func _make_ui() -> void:
 	_place_turn_zones(VIEW_SHARE)
 
 	# Carte, en haut à droite
-	var map_box := _side_panel(ui, 0.0, 0.5, "CARTE")
+	var map_box := _side_panel(ui, 0.0, 0.5, "MAP")
 	map_panel = map_box.get_parent()
 	map_view = MapView.new()
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_box.add_child(map_view)
 
 	# Infos, en bas à droite
-	var info_box := _side_panel(ui, 0.5, 1.0, "INFOS")
+	var info_box := _side_panel(ui, 0.5, 1.0, "INFO")
 	info_panel = info_box.get_parent()
 	var row := HBoxContainer.new()
 	info_box.add_child(row)
-	speed_label = _add_info(row, "Vitesse", ORANGE)
-	chrono_label = _add_info(row, "Chrono", TEXT)
+	speed_label = _add_info(row, "Speed", ORANGE)
+	chrono_label = _add_info(row, "Time", TEXT)
 	# Les deux records l'un sous l'autre : « : » alignés, valeurs alignées
 	var records_grid := GridContainer.new()
 	records_grid.columns = 2
 	records_grid.add_theme_constant_override("h_separation", 8)
 	records_grid.add_theme_constant_override("v_separation", 2)
 	info_box.add_child(records_grid)
-	record_label = _add_record_row(records_grid, "Record personnel :", GREEN)
-	game_center_label = _add_record_row(records_grid, "Game Center :", CYAN)
+	record_label = _add_record_row(records_grid, "Personal best:", GREEN)
+	game_center_label = _add_record_row(records_grid, "Game Center:", CYAN)
 	game_center_title = records_grid.get_child(2)
 	# Rallye : sous le record, l'icône du prochain virage, centrée
 	call_box = VBoxContainer.new()
@@ -1309,6 +1451,7 @@ func _show_overlay(title: String, color: Color, message: String, dim: float) -> 
 		overlay_box.remove_child(child)
 		child.queue_free()
 	overlay.color = Color(0.008, 0.016, 0.04, dim)
+	offer_open = false
 	_add_message(title, 44, color, 6)
 	_add_message(message, 15, TEXT)
 	overlay.show()
@@ -1337,8 +1480,10 @@ func _add_level_grid() -> void:
 	for i in range(1, Maze.LEVELS.size() + 1):
 		var button := Button.new()
 		var info := _format_time(records[i]) if records.has(i) else "--"
-		if not is_unlocked(i):
-			info = "verrouillé"
+		if _paid_only(i, FREE_MAZE_LEVELS):
+			info = store.price
+		elif not is_unlocked(i):
+			info = "locked"
 			button.disabled = true
 			button.focus_mode = Control.FOCUS_NONE
 		button.text = "%d\n%s" % [i, info]
@@ -1372,14 +1517,19 @@ func _show_level_page(page: int) -> void:
 
 
 func _select_level(number: int) -> void:
+	if _paid_only(number, FREE_MAZE_LEVELS):
+		_show_offer()
+		return
 	if not is_unlocked(number):
 		return
 	if number != level:
 		load_level(number)
 	for i in level_buttons.size():
 		var color := ORANGE if i + 1 == level else (GREEN if records.has(i + 1) else MUTED)
+		if _paid_only(i + 1, FREE_MAZE_LEVELS):
+			color = YELLOW
 		_style_button(level_buttons[i], Color(color, 0.2 if i + 1 == level else 0.05), color, 8)
-	start_button.text = "START GAME : NIVEAU %d" % level
+	start_button.text = "START GAME: LEVEL %d" % level
 	start_button.grab_focus()
 
 
@@ -1390,17 +1540,26 @@ func _add_mode_tabs() -> void:
 	row.add_theme_constant_override("separation", 12)
 	overlay_box.add_child(row)
 	mode_buttons.clear()
-	for entry: Array in [[Mode.LABYRINTH, "LABYRINTHE"], [Mode.SURVIVAL, "RALLYE"],
-			[Mode.ARENA, "ARÈNE"], [Mode.DUEL, "DUEL"]]:
+	var paywall := not full_version()
+	for entry: Array in [[Mode.LABYRINTH, "MAZE"], [Mode.SURVIVAL, "RALLY"],
+			[Mode.ARENA, "ARENA"], [Mode.DUEL, "DUEL"]]:
 		var button := Button.new()
 		button.text = entry[1]
-		button.custom_minimum_size = Vector2(150, 36)
+		button.custom_minimum_size = Vector2(130 if paywall else 150, 36)
 		button.add_theme_font_size_override("font_size", 15)
 		var color := ORANGE if entry[0] == mode else MUTED
 		_style_button(button, Color(color, 0.15 if entry[0] == mode else 0.03), color, 8)
 		button.pressed.connect(_select_mode.bind(entry[0]))
 		row.add_child(button)
 		mode_buttons.append(button)
+	if paywall:
+		var unlock := Button.new()
+		unlock.text = "UNLOCK ALL"
+		unlock.custom_minimum_size = Vector2(150, 36)
+		unlock.add_theme_font_size_override("font_size", 14)
+		_style_button(unlock, Color(YELLOW, 0.1), YELLOW, 8)
+		unlock.pressed.connect(_show_offer)
+		row.add_child(unlock)
 
 
 ## Choix du nombre de bots, de 1 à 7.
@@ -1409,7 +1568,7 @@ func _add_bot_picker() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
-	var title := _label("Bots :", 15, TEXT)
+	var title := _label("Bots:", 15, TEXT)
 	row.add_child(title)
 	for n in range(1, Arena.MAX_BOTS + 1):
 		var button := Button.new()
@@ -1417,6 +1576,8 @@ func _add_bot_picker() -> void:
 		button.custom_minimum_size = Vector2(48, 44)
 		button.add_theme_font_size_override("font_size", 16)
 		var color := ORANGE if n == bot_count else MUTED
+		if _paid_only(n, FREE_MAX_BOTS):
+			color = YELLOW
 		_style_button(button, Color(color, 0.2 if n == bot_count else 0.04), color, 8)
 		button.pressed.connect(_select_bots.bind(n))
 		row.add_child(button)
@@ -1428,13 +1589,15 @@ func _add_level_picker() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
-	row.add_child(_label("Niveau :", 15, TEXT))
+	row.add_child(_label("Level:", 15, TEXT))
 	for n in Arena.LEVEL_NAMES.size():
 		var button := Button.new()
 		button.text = Arena.LEVEL_NAMES[n]
 		button.custom_minimum_size = Vector2(110, 34)
 		button.add_theme_font_size_override("font_size", 14)
 		var color := ORANGE if n == bot_level else MUTED
+		if _paid_only(n, FREE_BOT_LEVEL):
+			color = YELLOW
 		_style_button(button, Color(color, 0.2 if n == bot_level else 0.04), color, 8)
 		button.pressed.connect(_select_bot_level.bind(n))
 		row.add_child(button)
@@ -1446,7 +1609,7 @@ func _add_survival_picker() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
-	for entry: Array in [[false, "SURVIE"], [true, "NIVEAU"]]:
+	for entry: Array in [[false, "SURVIVAL"], [true, "LEVELS"]]:
 		var button := Button.new()
 		button.text = entry[1]
 		button.custom_minimum_size = Vector2(140, 38)
@@ -1465,6 +1628,8 @@ func _select_rally(on: bool) -> void:
 
 ## Un niveau s'ouvre quand le précédent est réussi.
 func is_track_unlocked(number: int) -> bool:
+	if _paid_only(number, FREE_TRACK_LEVELS):
+		return false
 	return number == 1 or track_done.has(number - 1) or track_done.has(number)
 
 
@@ -1480,8 +1645,10 @@ func _add_track_grid() -> void:
 	for i in range(1, TRACK_LEVELS + 1):
 		var button := Button.new()
 		var info := "%d km/h" % roundi(i * TRACK_KMH_STEP)
-		if not is_track_unlocked(i):
-			info = "verrouillé"
+		if _paid_only(i, FREE_TRACK_LEVELS):
+			info = store.price
+		elif not is_track_unlocked(i):
+			info = "locked"
 			button.disabled = true
 			button.focus_mode = Control.FOCUS_NONE
 		button.text = "%d\n%s" % [i, info]
@@ -1496,12 +1663,15 @@ func _add_track_grid() -> void:
 
 
 func _select_track_level(number: int) -> void:
+	if _paid_only(number, FREE_TRACK_LEVELS):
+		_show_offer()
+		return
 	if not is_track_unlocked(number):
 		return
 	track_level = number
 	load_survival()
 	_color_track_buttons()
-	start_button.text = "START GAME : NIVEAU %d" % track_level
+	start_button.text = "START GAME: LEVEL %d" % track_level
 	start_button.grab_focus()
 
 
@@ -1509,6 +1679,8 @@ func _color_track_buttons() -> void:
 	for i in level_buttons.size():
 		var n := i + 1
 		var color := ORANGE if n == track_level else (GREEN if track_done.has(n) else MUTED)
+		if _paid_only(n, FREE_TRACK_LEVELS):
+			color = YELLOW
 		_style_button(level_buttons[i], Color(color, 0.2 if n == track_level else 0.05), color, 8)
 
 
@@ -1517,6 +1689,9 @@ func _survival_best() -> float:
 
 
 func _select_bot_level(n: int) -> void:
+	if _paid_only(n, FREE_BOT_LEVEL):
+		_show_offer()
+		return
 	bot_level = n
 	show_menu()
 
@@ -1527,18 +1702,22 @@ func _add_end_buttons() -> void:
 	row.add_theme_constant_override("separation", 12)
 	overlay_box.add_child(row)
 	var buttons: Array[Button] = []
-	if state == State.WON and mode == Mode.LABYRINTH and level < Maze.LEVELS.size():
-		buttons.append(_add_button("NIVEAU SUIVANT", next_level))
-	if state == State.WON and mode == Mode.SURVIVAL and track_levels and track_level < TRACK_LEVELS:
-		buttons.append(_add_button("NIVEAU SUIVANT", next_track_level))
-	buttons.append(_add_button("REJOUER", start_game))
+	if free_limit_hit:
+		var unlock := _add_button("UNLOCK ALL", _show_offer)
+		_style_button(unlock, Color(YELLOW, 0.12), YELLOW, 10)
+		buttons.append(unlock)
+	elif state == State.WON and mode == Mode.LABYRINTH and level < Maze.LEVELS.size():
+		buttons.append(_add_button("NEXT LEVEL", next_level))
+	elif state == State.WON and mode == Mode.SURVIVAL and track_levels and track_level < TRACK_LEVELS:
+		buttons.append(_add_button("NEXT LEVEL", next_track_level))
+	buttons.append(_add_button("PLAY AGAIN", start_game))
 	buttons.append(_add_button("MENU", show_menu))
 	for button in buttons:
 		button.reparent(row)
 	buttons[0].grab_focus()
 	# Classement Game Center du mode joué (pas en duel)
 	if leaderboards.is_available() and mode != Mode.DUEL:
-		var board := _add_button("CLASSEMENT", func() -> void: leaderboards.show(_current_leaderboard()))
+		var board := _add_button("LEADERBOARD", func() -> void: leaderboards.show(_current_leaderboard()))
 		_style_button(board, Color("04141c"), GREEN, 10)
 
 
@@ -1614,14 +1793,22 @@ func _update_game_center_label() -> void:
 	if entry.is_empty():
 		game_center_label.text = "--"
 		return
-	var value := "%d niv." % entry[0]
+	var value := "%d lvl" % entry[0]
 	if board == Leaderboards.RALLY_TIME:
 		value = _format_time((entry[0] + 0.5) / 100.0)   # + 0,5 : évite 80,1 s -> 01:20.09
 	game_center_label.text = "%s · %s" % [value, _rank_text(entry[1])]
 
 
+## 1st, 2nd, 3rd, 4th... 11th, 12th, 13th, 21st...
+func _ordinal(n: int) -> String:
+	var suffix := "th"
+	if n % 100 < 11 or n % 100 > 13:
+		suffix = ["th", "st", "nd", "rd", "th", "th", "th", "th", "th", "th"][n % 10]
+	return "%d%s" % [n, suffix]
+
+
 func _rank_text(rank: int) -> String:
-	return "1er" if rank == 1 else "%de" % rank
+	return "#%d" % rank
 
 
 ## Distance parcourue, avec la même échelle que l'affichage de la vitesse.

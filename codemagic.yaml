@@ -57,6 +57,17 @@ workflows:
           echo "c7d764810898555468533d740b4e6d15ecd5feef8d7ff1f43b1c3762ab53b8c3  /tmp/gamecenter.zip" | shasum -a 256 -c -
           unzip -q -o /tmp/gamecenter.zip -d .
           test -f addons/godot-gamecenter/godot-gamecenter.gdextension
+      - name: Installer godot-store-kit (achat de la version complète)
+        script: |
+          set -e
+          # Extension Godot StoreKit 2 de Justin Sasso, v1.5.0 (licence MIT), non versionnée dans le dépôt
+          curl -fL --retry 3 -o /tmp/storekit.zip \
+            "https://github.com/atlasapplications/godot-store-kit/releases/download/v1.5.0/godot-store-kit-v1.5.zip"
+          echo "2e960c08e855f110eaf768662d9eb78823f63c1f6cc2d5d364445577d03ba7a0  /tmp/storekit.zip" | shasum -a 256 -c -
+          unzip -q -o /tmp/storekit.zip "addons/godot_store_kit/*" -x "*.DS_Store" -d .
+          # Le jeu est en GDScript : on retire les liaisons C# fournies avec l'extension
+          rm -rf addons/godot_store_kit/bindings
+          test -f addons/godot_store_kit/godot_store_kit.gdextension
       - name: Générer le projet Xcode
         script: |
           set -e

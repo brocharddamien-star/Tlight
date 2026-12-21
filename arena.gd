@@ -11,7 +11,7 @@ const RATE_GAIN := 0.3     # cases par seconde gagnées à chaque seconde de jeu
 const MAX_RATE := 34.0
 const LOOKAHEAD := 250     # cases qu'un bot explore pour juger une direction
 const HARD_LOOKAHEAD := 700  # ... et un bot difficile
-const LEVEL_NAMES: Array[String] = ["FACILE", "NORMAL", "DIFFICILE", "EXPERT"]
+const LEVEL_NAMES: Array[String] = ["EASY", "NORMAL", "HARD", "EXPERT"]
 const EXPERT_RANGE := 24     # expert : distance à laquelle il calcule contre l'adversaire
 const EXPERT_BUDGET := 6000 # µs de calcul par pas ; au-delà, les experts jouent comme le difficile
 const VORONOI_LIMIT := 900   # expert : cases explorées au plus par évaluation
@@ -551,7 +551,7 @@ func _draw() -> void:
 	if duel:
 		_draw_duel_scores(board, font)
 		return
-	var text := "ARÈNE   •   Bots en vie : %d / %d   •   %d km/h   •   %02d:%02d" % [bots_alive(),
+	var text := "ARENA   •   Bots alive: %d / %d   •   %d km/h   •   %02d:%02d" % [bots_alive(),
 			bikes.size() - 1, speed_kmh(), int(elapsed) / 60, int(elapsed) % 60]
 	draw_string(font, o + Vector2(10, 16), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
 
