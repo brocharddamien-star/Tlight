@@ -5,6 +5,7 @@ extends Node
 ## Les identifiants doivent exister à l'identique dans App Store Connect.
 
 signal connected   # le joueur est connecté à Game Center
+signal failed(message: String)   # un écran Game Center n'a pas pu s'ouvrir
 
 const MAZE_LEVELS := "tlight.maze.levels"        # labyrinthe : niveaux terminés
 const RALLY_TIME := "tlight.rally.survival"       # rallye survie : plus longue survie (centièmes de s)
@@ -21,6 +22,7 @@ func _ready() -> void:
 	game_center = Engine.get_singleton("GameCenterKit")
 	game_center.authenticated.connect(_on_authenticated)
 	game_center.score_submitted.connect(_on_score_submitted)
+	game_center.panel_failed.connect(_on_panel_failed)
 	game_center.authenticate()
 
 
@@ -58,3 +60,7 @@ func _on_authenticated(ok: bool, error: String) -> void:
 func _on_score_submitted(ok: bool, leaderboard_id: String, error: String) -> void:
 	if not ok:
 		push_warning("Game Center : score refusé pour %s (%s)" % [leaderboard_id, error])
+
+
+func _on_panel_failed(_panel: String, error: String) -> void:
+	failed.emit(error)

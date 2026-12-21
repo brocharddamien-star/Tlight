@@ -151,6 +151,7 @@ func _ready() -> void:
 	leaderboards = Leaderboards.new()
 	add_child(leaderboards)
 	leaderboards.connected.connect(_on_game_center)
+	leaderboards.failed.connect(_on_game_center_failed)
 	level = _first_unbeaten_level()
 	show_menu()
 
@@ -675,6 +676,12 @@ func _win() -> void:
 func _on_game_center() -> void:
 	_post_scores()
 	leaderboards.show_access_point(state == State.MENU)
+
+
+## Le classement n'a pas pu s'ouvrir : on le dit sur l'écran de fin.
+func _on_game_center_failed(error: String) -> void:
+	if overlay.visible:
+		_add_message("Classement indisponible : %s" % error, 13, RED)
 
 
 ## Envoie les quatre scores. Game Center ne garde que le meilleur : renvoyer
