@@ -111,6 +111,7 @@ var arena: Arena
 var leaderboards: Leaderboards     # classements Game Center (iPhone)
 var store: Store                   # achat de la version complète (iPhone)
 var offer_open := false            # l'écran d'achat est affiché
+var unlock_button: Button          # menu : UNLOCK ALL, avec le prix
 var offer_status: Label            # message de l'écran d'achat
 var free_limit_hit := false        # la partie s'arrête à une limite de la version gratuite
 var turn_buttons: Array[Button] = []
@@ -137,9 +138,7 @@ var map_panel: Control
 var info_panel: Control
 var level_label: Label
 var countdown_label: Label
-var record_label: Label
-var game_center_label: Label     # meilleur score et rang dans Game Center (iPhone)
-var game_center_title: Label
+var record_label: Label            # record personnel, suivi du rang Game Center (iPhone)
 var world_best_label: Label        # n°1 mondial dans Game Center, avec son pseudo (iPhone)
 var world_best_title: Label
 var chrono_label: Label
@@ -292,6 +291,10 @@ func show_menu() -> void:
 		if duel_vs_bot:
 			subtitle = "Against the expert bot. Left strip: turn left, right strip: turn right."
 	_show_overlay("TLIGHT", CYAN, subtitle, 0.85)
+	if mode == Mode.SURVIVAL and track_levels:
+		# Les 40 niveaux prennent de la place : titre et espaces réduits
+		overlay_box.add_theme_constant_override("separation", 6)
+		(overlay_box.get_child(0) as Label).add_theme_font_size_override("font_size", 26)
 	_add_mode_tabs()
 	if mode == Mode.LABYRINTH:
 		_add_level_grid()
@@ -878,6 +881,8 @@ func _on_full_version_changed() -> void:
 func _on_price_changed() -> void:
 	if offer_open:
 		_show_offer()
+	elif is_instance_valid(unlock_button):
+		unlock_button.text = "UNLOCK ALL %s" % store.price
 
 
 func _on_purchase_done(status: int) -> void:
@@ -1319,17 +1324,13 @@ func _make_ui() -> void:
 	info_box.add_child(row)
 	speed_label = _add_info(row, "Speed", ORANGE)
 	chrono_label = _add_info(row, "Time", TEXT)
-	# Les deux records l'un sous l'autre : « : » alignés, valeurs alignées
-	var records_grid := GridContainer.new()
-	records_grid.columns = 2
-	records_grid.add_theme_constant_override("h_separation", 8)
-	records_grid.add_theme_constant_override("v_separation", 2)
-	info_box.add_child(records_grid)
-	record_label = _add_record_row(records_grid, "Personal best:", GREEN)
-	game_center_label = _add_record_row(records_grid, "Game Center:", CYAN)
-	game_center_title = records_grid.get_child(2)
-	world_best_label = _add_record_row(records_grid, "World best:", YELLOW)
-	world_best_title = records_grid.get_child(4)
+	# Records sur 4 lignes : chaque titre, puis sa valeur sur toute la largeur
+	var records_box := VBoxContainer.new()
+	records_box.add_theme_constant_override("separation", 0)
+	info_box.add_child(records_box)
+	record_label = _add_record(records_box, "Personal best", GREEN)
+	world_best_label = _add_record(records_box, "World best", YELLOW)
+	world_best_title = records_box.get_child(2)
 	# Rallye : sous le record, l'icône du prochain virage, centrée
 	call_box = VBoxContainer.new()
 	call_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
@@ -1371,14 +1372,13 @@ func _side_panel(ui: Control, top: float, bottom: float, title: String) -> VBoxC
 	return box
 
 
-## Une ligne de la grille des records : le titre aligné à droite, la valeur à gauche.
-func _add_record_row(grid: GridContainer, title: String, color: Color) -> Label:
-	var name_label := _label(title, 12, MUTED)
-	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	name_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	grid.add_child(name_label)
+## Un record sur deux lignes : le titre, puis la valeur, coupée par « … » si elle
+## dépasse la largeur du panneau.
+func _add_record(box: VBoxContainer, title: String, color: Color) -> Label:
+	box.add_child(_label(title, 11, MUTED))
 	var value := _label("--", 16, color)
-	grid.add_child(value)
+	value.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	box.add_child(value)
 	return value
 
 
@@ -1457,6 +1457,7 @@ func _show_overlay(title: String, color: Color, message: String, dim: float) -> 
 		child.queue_free()
 	overlay.color = Color(0.008, 0.016, 0.04, dim)
 	offer_open = false
+	overlay_box.add_theme_constant_override("separation", 10)
 	_add_message(title, 44, color, 6)
 	_add_message(message, 15, TEXT)
 	overlay.show()
@@ -1486,7 +1487,7 @@ func _add_level_grid() -> void:
 		var button := Button.new()
 		var info := _format_time(records[i]) if records.has(i) else "--"
 		if _paid_only(i, FREE_MAZE_LEVELS):
-			info = store.price
+			info = "full version"
 		elif not is_unlocked(i):
 			info = "locked"
 			button.disabled = true
@@ -1559,12 +1560,13 @@ func _add_mode_tabs() -> void:
 		mode_buttons.append(button)
 	if paywall:
 		var unlock := Button.new()
-		unlock.text = "UNLOCK ALL"
-		unlock.custom_minimum_size = Vector2(150, 36)
+		unlock.text = "UNLOCK ALL %s" % store.price
+		unlock.custom_minimum_size = Vector2(170, 36)
 		unlock.add_theme_font_size_override("font_size", 14)
 		_style_button(unlock, Color(YELLOW, 0.1), YELLOW, 8)
 		unlock.pressed.connect(_show_offer)
 		row.add_child(unlock)
+		unlock_button = unlock
 
 
 ## Choix du nombre de bots, de 1 à 7.
@@ -1661,7 +1663,7 @@ func _add_track_grid() -> void:
 		var button := Button.new()
 		var info := "%d km/h" % roundi(track_kmh(i))
 		if _paid_only(i, FREE_TRACK_LEVELS):
-			info = store.price
+			info = "full version"
 		elif not is_track_unlocked(i):
 			info = "locked"
 			button.disabled = true
@@ -1798,24 +1800,19 @@ func _update_infos() -> void:
 	_update_game_center_label()
 
 
-## Score Game Center du mode joué : temps (rallye survie) ou nombre de niveaux,
-## suivi du rang du joueur. Ligne cachée là où Game Center n'existe pas.
+## Ajoute le rang du joueur à son record, et affiche le n°1 mondial avec son
+## pseudo. Le record mondial est caché là où Game Center n'existe pas.
 func _update_game_center_label() -> void:
-	game_center_label.visible = leaderboards.is_supported()
-	game_center_title.visible = game_center_label.visible
-	world_best_label.visible = game_center_label.visible
-	world_best_title.visible = game_center_label.visible
+	world_best_label.visible = leaderboards.is_supported()
+	world_best_title.visible = world_best_label.visible
 	var board := _current_leaderboard()
 	var entry := leaderboards.player_score(board)
-	game_center_label.text = "--"
 	if not entry.is_empty():
-		game_center_label.text = "rank " + _rank_text(entry[1])   # le score est souvent le record personnel
+		record_label.text += " · rank " + _rank_text(entry[1])
 	var top := leaderboards.top_score(board)
 	world_best_label.text = "--"
 	if not top.is_empty():
 		var alias: String = top[1]
-		if alias.length() > 7:   # la colonne est étroite
-			alias = alias.left(6) + "…"
 		world_best_label.text = _score_text(board, top[0]) + ("" if alias.is_empty() else " · " + alias)
 
 
