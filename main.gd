@@ -685,7 +685,10 @@ func _win_track() -> void:
 			roundi(track_kmh(track_level))]
 	if track_level == TRACK_LEVELS:
 		message += "\nWell done, that was the last level!"
-	elif not is_track_unlocked(track_level + 1):
+	elif _paid_only(track_level + 1, FREE_TRACK_LEVELS):
+		# Même test que le labyrinthe : le niveau suivant est-il réservé à la
+		# version complète ? (Avant, on demandait s'il était ouvert, alors que
+		# ce niveau-ci n'était pas encore noté comme réussi : faux même payé.)
 		free_limit_hit = true
 		message += "\nThat was the last level of the free version."
 	_show_overlay("VICTORY!", GREEN, message, 0.9)
