@@ -1516,8 +1516,9 @@ func _add_page_button(row: HBoxContainer, text: String, move: int) -> Button:
 	return button
 
 
+## Sert aux deux grilles : niveaux du labyrinthe et niveaux du rallye.
 func _show_level_page(page: int) -> void:
-	var last := (Maze.LEVELS.size() - 1) / LEVELS_PER_PAGE
+	var last := (level_buttons.size() - 1) / LEVELS_PER_PAGE
 	level_page = clampi(page, 0, last)
 	for i in level_buttons.size():
 		level_buttons[i].visible = i / LEVELS_PER_PAGE == level_page
@@ -1653,14 +1654,19 @@ func track_kmh(number: int) -> float:
 	return TRACK_FAST_LEVEL * TRACK_KMH_STEP + (20 - TRACK_FAST_LEVEL) * 10.0 + (number - 20)
 
 
-## Sous-mode NIVEAU : les 40 niveaux, en quatre rangées de 10.
+## Sous-mode NIVEAU : les 40 niveaux, dix par page sur deux lignes, comme
+## le labyrinthe ; les flèches de chaque côté changent de page.
 func _add_track_grid() -> void:
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 10)
+	overlay_box.add_child(row)
+	page_buttons.clear()
+	page_buttons.append(_add_page_button(row, "<", -1))
 	var grid := GridContainer.new()
-	grid.columns = 10
-	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	grid.add_theme_constant_override("h_separation", 6)
-	grid.add_theme_constant_override("v_separation", 4)
-	overlay_box.add_child(grid)
+	grid.columns = 5
+	row.add_child(grid)
+	page_buttons.append(_add_page_button(row, ">", 1))
 	level_buttons.clear()
 	for i in range(1, TRACK_LEVELS + 1):
 		var button := Button.new()
@@ -1672,14 +1678,15 @@ func _add_track_grid() -> void:
 			button.disabled = true
 			button.focus_mode = Control.FOCUS_NONE
 		button.text = "%d\n%s" % [i, info]
-		button.custom_minimum_size = Vector2(74, 34)
-		button.add_theme_font_size_override("font_size", 11)
+		button.custom_minimum_size = Vector2(88, 48)
+		button.add_theme_font_size_override("font_size", 13)
 		button.pressed.connect(_select_track_level.bind(i))
 		grid.add_child(button)
 		level_buttons.append(button)
 	if not is_track_unlocked(track_level):
 		track_level = 1
 	_color_track_buttons()
+	_show_level_page((track_level - 1) / LEVELS_PER_PAGE)
 
 
 func _select_track_level(number: int) -> void:
