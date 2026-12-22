@@ -23,10 +23,13 @@ var rng := RandomNumberGenerator.new()
 var _dir := Vector2i.UP
 var _left := FIRST_STRAIGHT       # cases restantes avant le prochain virage
 var rally := false
+var no_u_streak := false   # niveaux rapides : jamais deux demi-tours de suite
+var _last_was_u := false   # le dernier morceau a fait faire demi-tour (demi-tour ou double virage)
 
 
-func _init(rally_mode := false) -> void:
+func _init(rally_mode := false, fast := false) -> void:
 	rally = rally_mode
+	no_u_streak = fast
 	rng.randomize()
 
 
@@ -137,6 +140,8 @@ func _add_rally_piece() -> void:
 			second = -side
 	else:
 		side = 1 if _dir == Vector2i.LEFT else -1   # le côté qui fait monter
+		if no_u_streak and _last_was_u and x < 0.45:
+			x = 0.45 + x / 0.45 * 0.55   # pas un 2e demi-tour d'affilée : un autre morceau
 		if x < 0.25:
 			gap = 1              # demi-tour
 			second = side
@@ -146,6 +151,7 @@ func _add_rally_piece() -> void:
 		elif x < 0.65:
 			gap = 1 if rng.randi() % 2 == 0 else 2
 			second = -side       # rapide : remonte puis repart du même côté
+	_last_was_u = gap > 0 and second == side
 	var cell: Vector2i = cells[-1]
 	for k in straight:
 		cell += _dir

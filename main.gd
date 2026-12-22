@@ -22,10 +22,11 @@ enum Mode { LABYRINTH, SURVIVAL, ARENA, DUEL }
 # dans speed_at (x2,3 après 30 s, x4,6 après 60 s).
 const SURVIVAL_SPEED := 10.0
 const SURVIVAL_RAMP := 30.0
-# Sous-mode NIVEAU : 15 niveaux façon rallye, vitesse fixe de 100 km/h x numéro,
+# Sous-mode NIVEAU : 40 niveaux façon rallye, à vitesse fixe (voir track_kmh),
 # il faut tenir TRACK_TIME secondes pour réussir.
-const TRACK_LEVELS := 15
-const TRACK_KMH_STEP := 100.0
+const TRACK_LEVELS := 40
+const TRACK_KMH_STEP := 100.0    # niveaux 1 à 11 : 100 km/h de plus à chaque niveau
+const TRACK_FAST_LEVEL := 11     # après lui : +10 km/h jusqu'au niveau 20, puis +1 km/h, et plus de demi-tours d'affilée
 const TRACK_TIME := 30.0
 const CORRIDOR_BEHIND := 3   # cases de couloir gardées derrière la moto
 const CORRIDOR_AHEAD := 25   # cases de couloir construites devant elle
@@ -96,7 +97,7 @@ var unlocked := 1                  # niveau ouvert même sans record (voir _load
 var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie en solo, en secondes
 var rally := true                  # le couloir annonce ses virages (toujours vrai désormais)
-var track_levels := false          # survie : SURVIE (sans fin) ou NIVEAU (15 niveaux de 30 s)
+var track_levels := false          # survie : SURVIE (sans fin) ou NIVEAU (40 niveaux de 30 s)
 var track_level := 1               # niveau choisi en sous-mode NIVEAU
 var track_done := {}               # niveaux réussis en sous-mode NIVEAU
 var rally_record := 0.0            # plus longue survie (sous-mode SURVIE, virages annoncés)
@@ -381,16 +382,16 @@ func load_level(number: int) -> void:
 
 ## Mode survie : un couloir tout neuf, construit au fur et à mesure.
 func load_survival() -> void:
-	corridor = Corridor.new(rally)
+	corridor = Corridor.new(rally, track_levels and track_level > TRACK_FAST_LEVEL)
 	base_speed = SURVIVAL_SPEED
 	if track_levels:
-		base_speed = track_level * TRACK_KMH_STEP / KMH_PER_UNIT
+		base_speed = track_kmh(track_level) / KMH_PER_UNIT
 	ideal_time = SURVIVAL_RAMP
 	_set_arena_layout(false)
 	_new_level_root()
 	_make_endless_floor()
 	corridor_root = null
-	level_label.text = "LEVEL %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_level * TRACK_KMH_STEP)] if track_levels else "SURVIVAL"
+	level_label.text = "LEVEL %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_kmh(track_level))] if track_levels else "SURVIVAL"
 	_show_map(false)
 	_reset()
 	call_box.hide()   # montré au départ, pas sous le menu
@@ -678,7 +679,7 @@ func _win_track() -> void:
 	state = State.WON
 	music.stop()
 	var message := "Level %d cleared: %d seconds at %d km/h." % [track_level, TRACK_TIME,
-			roundi(track_level * TRACK_KMH_STEP)]
+			roundi(track_kmh(track_level))]
 	if track_level == TRACK_LEVELS:
 		message += "\nWell done, that was the last level!"
 	elif not is_track_unlocked(track_level + 1):
@@ -1607,7 +1608,7 @@ func _add_level_picker() -> void:
 		row.add_child(button)
 
 
-## Survie : SURVIE (sans fin, de plus en plus vite) ou NIVEAU (15 niveaux de 30 s).
+## Survie : SURVIE (sans fin, de plus en plus vite) ou NIVEAU (40 niveaux de 30 s).
 func _add_survival_picker() -> void:
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1637,18 +1638,28 @@ func is_track_unlocked(number: int) -> bool:
 	return number == 1 or track_done.has(number - 1) or track_done.has(number)
 
 
-## Sous-mode NIVEAU : les 15 niveaux, en deux rangées.
+## Vitesse d'un niveau RALLY : 100 km/h de plus par niveau jusqu'au 11
+## (1100 km/h), puis 10 km/h de plus jusqu'au 20 (1190), puis 1 km/h (1210 au 40).
+func track_kmh(number: int) -> float:
+	if number <= TRACK_FAST_LEVEL:
+		return number * TRACK_KMH_STEP
+	if number <= 20:
+		return TRACK_FAST_LEVEL * TRACK_KMH_STEP + (number - TRACK_FAST_LEVEL) * 10.0
+	return TRACK_FAST_LEVEL * TRACK_KMH_STEP + (20 - TRACK_FAST_LEVEL) * 10.0 + (number - 20)
+
+
+## Sous-mode NIVEAU : les 40 niveaux, en quatre rangées de 10.
 func _add_track_grid() -> void:
 	var grid := GridContainer.new()
-	grid.columns = 8
+	grid.columns = 10
 	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	grid.add_theme_constant_override("h_separation", 6)
-	grid.add_theme_constant_override("v_separation", 6)
+	grid.add_theme_constant_override("v_separation", 4)
 	overlay_box.add_child(grid)
 	level_buttons.clear()
 	for i in range(1, TRACK_LEVELS + 1):
 		var button := Button.new()
-		var info := "%d km/h" % roundi(i * TRACK_KMH_STEP)
+		var info := "%d km/h" % roundi(track_kmh(i))
 		if _paid_only(i, FREE_TRACK_LEVELS):
 			info = store.price
 		elif not is_track_unlocked(i):
@@ -1656,8 +1667,8 @@ func _add_track_grid() -> void:
 			button.disabled = true
 			button.focus_mode = Control.FOCUS_NONE
 		button.text = "%d\n%s" % [i, info]
-		button.custom_minimum_size = Vector2(86, 44)
-		button.add_theme_font_size_override("font_size", 12)
+		button.custom_minimum_size = Vector2(74, 34)
+		button.add_theme_font_size_override("font_size", 11)
 		button.pressed.connect(_select_track_level.bind(i))
 		grid.add_child(button)
 		level_buttons.append(button)
