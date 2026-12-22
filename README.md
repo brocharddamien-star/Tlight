@@ -3,7 +3,7 @@
 A light-cycle game for iPhone and Android: your bike leaves a wall of light behind it.
 
 - **Maze**: 30 levels. Find the exit before your bike gets too fast.
-- **Rally**: an endless corridor with announced turns, or 15 levels at a fixed speed.
+- **Rally**: an endless corridor with announced turns, or 40 levels at a fixed speed.
 - **Arena**: face 1 to 7 bots, from easy to expert. Last one standing wins.
 - **Duel**: two players on the same phone, or against the expert bot.
 
@@ -18,4 +18,4 @@ Please mention your phone model and the version of the game.
 
 ## Privacy
 
-The game collects no data: see the [privacy policy](PRIVACY.md).
+The developer collects no data: see the [privacy policy](PRIVACY.md).
