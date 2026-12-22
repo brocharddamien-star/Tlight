@@ -26,6 +26,15 @@ const COLORS: Array[Color] = [Color("ff9a3c"), Color("3fe6ff"), Color("ff4dd2"),
 const MAX_BOTS := 7
 const DUEL_COLS := 58
 const DUEL_ROWS := 36
+# Snake : une seule moto, un mur de lumière de longueur limitée, des orbes à manger
+const SNAKE_COLS := 44
+const SNAKE_ROWS := 20
+const SNAKE_START_LENGTH := 5
+const SNAKE_GROW := 3          # cases gagnées par orbe
+const SNAKE_RATE := 7.0        # cases par seconde au départ...
+const SNAKE_RATE_GAIN := 0.35  # ... et en plus à chaque orbe
+const SNAKE_MAX_RATE := 20.0
+const ORB := Color("ffe14d")
 
 
 class Bike:
@@ -46,6 +55,11 @@ var humans := 1                      # les premières motos sont des joueurs
 var margin_x := 0.0                  # duel : place laissée à gauche et à droite pour les boutons
 var scores: Array[int] = [0, 0]      # duel : manches gagnées
 var target := 3                      # duel : manches pour gagner
+var snake := false
+var body: Array[Vector2i] = []        # snake : cases du mur, de la queue à la tête
+var length := SNAKE_START_LENGTH      # snake : longueur voulue du mur
+var orb := Vector2i.ZERO              # snake : orbe à manger
+var eaten := 0                        # snake : orbes mangées (le score)
 var grid := PackedInt32Array()       # 0 = libre, sinon numéro de la moto + 1
 var rng := RandomNumberGenerator.new()
 var elapsed := 0.0
@@ -69,6 +83,7 @@ var _tick_usec := 0                    # temps de calcul des bots pendant le pas
 ## et _place_duel).
 func setup(bot_count: int, level := 1, duel_mode := false, vs_bot := false) -> void:
 	rng.randomize()
+	snake = false
 	duel = duel_mode
 	humans = 1 if (not duel or vs_bot) else 2
 	cols = DUEL_COLS if duel else COLS
@@ -93,6 +108,68 @@ func setup(bot_count: int, level := 1, duel_mode := false, vs_bot := false) -> v
 	else:
 		_place_circle(count, level)
 	queue_redraw()
+
+
+## Snake : la moto part au milieu vers la droite, avec un mur de 5 cases.
+func setup_snake() -> void:
+	rng.randomize()
+	snake = true
+	duel = false
+	humans = 1
+	cols = SNAKE_COLS
+	rows = SNAKE_ROWS
+	grid.resize(cols * rows)
+	grid.fill(0)
+	bikes.clear()
+	_turns = [[], []]
+	elapsed = 0.0
+	_progress = 0.0
+	eaten = 0
+	length = SNAKE_START_LENGTH
+	rate = SNAKE_RATE
+	_add_bike(0, Vector2i(cols / 4, rows / 2), Vector2i.RIGHT, 1)
+	body = [bikes[0].pos]
+	_place_orb()
+	queue_redraw()
+
+
+## Une nouvelle orbe sur une case libre, au hasard.
+func _place_orb() -> void:
+	for attempt in 300:
+		var cell := Vector2i(rng.randi_range(1, cols - 2), rng.randi_range(1, rows - 2))
+		if grid[_index(cell)] == 0:
+			orb = cell
+			return
+	for i in grid.size():   # presque plein : la première case libre
+		if grid[i] == 0:
+			orb = Vector2i(i % cols, i / cols)
+			return
+
+
+## Snake : un pas. Le mur suit la moto et ne garde que « length » cases ;
+## la case que la queue quitte ce pas-ci est déjà libre.
+func _tick_snake() -> void:
+	var bike := bikes[0]
+	if not _turns[0].is_empty():
+		_turn(bike, _turns[0].pop_front())
+	var next := bike.pos + bike.dir
+	var tail := body[0]
+	var tail_moves := body.size() >= length
+	var inside := next.x >= 0 and next.y >= 0 and next.x < cols and next.y < rows
+	if not inside or (grid[_index(next)] != 0 and not (tail_moves and next == tail)):
+		_kill(0)
+		return
+	if tail_moves:
+		grid[_index(tail)] = 0
+		body.pop_front()
+	bike.pos = next
+	grid[_index(next)] = 1
+	body.append(next)
+	if next == orb:
+		eaten += 1
+		length += SNAKE_GROW
+		rate = minf(SNAKE_RATE + SNAKE_RATE_GAIN * eaten, SNAKE_MAX_RATE)
+		_place_orb()
 
 
 ## Arène : le joueur et les bots en cercle, tous dans le même sens de rotation,
@@ -157,7 +234,8 @@ func queue_turn(side: int, player := 0) -> void:
 
 func step(delta: float) -> void:
 	elapsed += delta
-	rate = minf(START_RATE + RATE_GAIN * elapsed, MAX_RATE)
+	if not snake:
+		rate = minf(START_RATE + RATE_GAIN * elapsed, MAX_RATE)
 	_progress += delta * rate
 	while _progress >= 1.0 and not is_over():
 		_progress -= 1.0
@@ -170,6 +248,8 @@ func step(delta: float) -> void:
 
 ## La partie s'arrête quand le joueur meurt, ou quand il ne reste plus de bot.
 func is_over() -> bool:
+	if snake:
+		return not player_alive()
 	if duel:
 		return bots_alive() + (1 if player_alive() else 0) <= 1
 	return not player_alive() or bots_alive() == 0
@@ -202,6 +282,9 @@ func speed_kmh() -> int:
 # --- Un pas de jeu ------------------------------------------------------
 
 func _tick() -> void:
+	if snake:
+		_tick_snake()
+		return
 	for p in humans:
 		if bikes[p].alive and not _turns[p].is_empty():
 			_turn(bikes[p], _turns[p].pop_front())
@@ -528,6 +611,9 @@ func _draw() -> void:
 	for y in range(4, rows, 4):
 		draw_line(o + Vector2(0, y) * s, o + Vector2(cols, y) * s, line, 1.0)
 
+	if snake:
+		_draw_snake(o, s, board)
+		return
 	for bike in bikes:
 		var alpha := 1.0 if bike.alive else bike.fade
 		if alpha <= 0.0:
@@ -570,3 +656,27 @@ func _draw_duel_scores(board: Rect2, font: Font) -> void:
 				draw_circle(center, 6.5, color)
 			else:
 				draw_arc(center, 6.0, 0.0, TAU, 24, Color(color, 0.6), 1.5, true)
+
+
+## Snake : l'orbe qui pulse, le mur de lumière et la moto, puis le score.
+func _draw_snake(o: Vector2, s: float, board: Rect2) -> void:
+	var pulse := 0.5 + 0.5 * sin(elapsed * 6.0)
+	var orb_center := o + (Vector2(orb) + Vector2(0.5, 0.5)) * s
+	draw_circle(orb_center, s * (0.9 + 0.3 * pulse), Color(ORB, 0.18))
+	draw_circle(orb_center, s * 0.42, ORB)
+	var bike := bikes[0]
+	var alpha := 1.0 if bike.alive else bike.fade
+	if alpha > 0.0 and not body.is_empty():
+		var points := PackedVector2Array()
+		for c in body:
+			points.append(o + (Vector2(c) + Vector2(0.5, 0.5)) * s)
+		var moving := bike.alive and not is_over()
+		points.append(o + (Vector2(bike.pos) + Vector2(bike.dir) * (_progress if moving else 0.0) + Vector2(0.5, 0.5)) * s)
+		if points.size() >= 2:
+			draw_polyline(points, Color(bike.color, 0.25 * alpha), s * 1.3)   # halo
+			draw_polyline(points, Color(bike.color, 0.9 * alpha), s * 0.55)
+		if bike.alive:
+			draw_circle(points[-1], s * 0.75, bike.color.lightened(0.5))
+	draw_rect(board, CYAN, false, 2.0)
+	var text := "SNAKE   •   Score: %d   •   Length: %d   •   %d km/h" % [eaten, length, speed_kmh()]
+	draw_string(ThemeDB.fallback_font, o + Vector2(10, 16), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)

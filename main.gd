@@ -16,7 +16,7 @@ const Leaderboards := preload("res://leaderboards.gd")
 const Store := preload("res://store.gd")
 
 enum State { MENU, COUNTDOWN, PLAYING, LOST, WON }
-enum Mode { LABYRINTH, SURVIVAL, ARENA, DUEL }
+enum Mode { LABYRINTH, SURVIVAL, ARENA, DUEL, SNAKE }
 
 # Mode survie : vitesse de départ, et durée qui joue le rôle du « chemin idéal »
 # dans speed_at (x2,3 après 30 s, x4,6 après 60 s).
@@ -105,6 +105,7 @@ var call_box: Control             # rallye : annonce du prochain virage...
 var call_icon: CallIcon            # ... avec son icône
 var music: AudioStreamPlayer       # survie : escalier sans fin (tools/make_music.py)
 var arena_wins := {}               # clé (bots et niveau) -> victoires
+var snake_record := 0              # snake : le plus d'orbes mangées en une partie
 var bot_count := 3
 var bot_level := 1                 # 0 facile, 1 normal, 2 difficile, 3 expert
 var arena: Arena
@@ -247,7 +248,7 @@ func _physics_process(delta: float) -> void:
 			countdown_label.hide()
 			state = State.PLAYING
 	elif state == State.PLAYING:
-		if mode == Mode.ARENA or mode == Mode.DUEL:
+		if mode == Mode.ARENA or mode == Mode.DUEL or mode == Mode.SNAKE:
 			_step_arena(delta)
 		else:
 			step(delta)
@@ -274,6 +275,9 @@ func show_menu() -> void:
 	elif mode == Mode.DUEL:
 		_set_arena_layout(true)
 		_setup_duel_round()
+	elif mode == Mode.SNAKE:
+		_set_arena_layout(true)
+		arena.setup_snake()
 	else:
 		load_level(level)
 	state = State.MENU
@@ -286,6 +290,8 @@ func show_menu() -> void:
 			subtitle = "Last %d seconds at a fixed speed: 100 km/h on level 1, 200 on level 2..." % TRACK_TIME
 	elif mode == Mode.ARENA:
 		subtitle = "An empty arena, bots, light walls. Last one alive wins!"
+	elif mode == Mode.SNAKE:
+		subtitle = "Eat the orbs to grow your light trail. Don't hit the walls or your own tail!"
 	elif mode == Mode.DUEL:
 		subtitle = "Two players, one phone: player 1 on the left, player 2 on the right."
 		if duel_vs_bot:
@@ -304,6 +310,8 @@ func show_menu() -> void:
 		_add_message(_wins_text(), 15, GREEN)
 	elif mode == Mode.DUEL:
 		_add_duel_picker()
+	elif mode == Mode.SNAKE:
+		_add_message("Best score: %d" % snake_record, 18, GREEN)
 	else:
 		_add_survival_picker()
 		if track_levels:
@@ -319,6 +327,8 @@ func show_menu() -> void:
 		start_button.text = "START GAME: ARENA"
 		if mode == Mode.DUEL:
 			start_button.text = "START GAME: DUEL"
+		if mode == Mode.SNAKE:
+			start_button.text = "START GAME: SNAKE"
 		if mode == Mode.SURVIVAL:
 			start_button.text = "START GAME: LEVEL %d" % track_level if track_levels else "START GAME: SURVIVAL"
 		start_button.grab_focus()
@@ -346,6 +356,8 @@ func start_game() -> void:
 	elif mode == Mode.DUEL:
 		arena.scores.fill(0)   # nouveau duel
 		_setup_duel_round()
+	elif mode == Mode.SNAKE:
+		arena.setup_snake()
 	else:
 		_reset()
 	free_limit_hit = false
@@ -487,8 +499,26 @@ func _step_arena(delta: float) -> void:
 	if arena.is_over():
 		if mode == Mode.DUEL:
 			_end_duel_round()
+		elif mode == Mode.SNAKE:
+			_end_snake()
 		else:
 			_end_arena()
+
+
+## Snake : la partie est finie, le score est le nombre d'orbes mangées.
+func _end_snake() -> void:
+	state = State.LOST
+	var score := arena.eaten
+	_show_overlay("GAME OVER", RED, "You ate %d orb%s, for a light trail of %d, in %s." % [score,
+			"" if score == 1 else "s", arena.length, _format_time(arena.elapsed)], 0.75)
+	if score > snake_record:
+		var old := "" if snake_record == 0 else "   (previous: %d)" % snake_record
+		snake_record = score
+		_save_records()
+		_add_message("NEW PERSONAL BEST!" + old, 18, ORANGE)
+	else:
+		_add_message("Best score: %d" % snake_record, 15, MUTED)
+	_add_end_buttons()
 
 
 # --- Duel ---------------------------------------------------------------
@@ -781,6 +811,7 @@ func _load_records() -> void:
 	if file.has_section("arene"):
 		for key in file.get_section_keys("arene"):
 			arena_wins[key] = file.get_value("arene", key)
+	snake_record = file.get_value("snake", "record", 0)
 
 
 func _save_records() -> void:
@@ -798,6 +829,8 @@ func _save_records() -> void:
 		file.set_value("survie_niveaux", "niveau_%d" % i, true)
 	for key: String in arena_wins:
 		file.set_value("arene", key, arena_wins[key])
+	if snake_record > 0:
+		file.set_value("snake", "record", snake_record)
 	if file.save(records_path) != OK:
 		push_warning("Impossible d'enregistrer les records")
 
@@ -924,7 +957,7 @@ func turn_right() -> void:
 func _turn(angle: float) -> void:
 	if state != State.PLAYING:
 		return
-	if mode == Mode.ARENA:
+	if mode == Mode.ARENA or mode == Mode.SNAKE:
 		arena.queue_turn(1 if angle > 0.0 else -1)
 		return
 	direction = direction.rotated(Vector3.UP, angle).round()
@@ -1552,10 +1585,10 @@ func _add_mode_tabs() -> void:
 	mode_buttons.clear()
 	var paywall := not full_version()
 	for entry: Array in [[Mode.LABYRINTH, "MAZE"], [Mode.SURVIVAL, "RALLY"],
-			[Mode.ARENA, "ARENA"], [Mode.DUEL, "DUEL"]]:
+			[Mode.ARENA, "ARENA"], [Mode.DUEL, "DUEL"], [Mode.SNAKE, "SNAKE"]]:
 		var button := Button.new()
 		button.text = entry[1]
-		button.custom_minimum_size = Vector2(130 if paywall else 150, 36)
+		button.custom_minimum_size = Vector2(108 if paywall else 136, 36)
 		button.add_theme_font_size_override("font_size", 15)
 		var color := ORANGE if entry[0] == mode else MUTED
 		_style_button(button, Color(color, 0.15 if entry[0] == mode else 0.03), color, 8)
@@ -1742,8 +1775,8 @@ func _add_end_buttons() -> void:
 	for button in buttons:
 		button.reparent(row)
 	buttons[0].grab_focus()
-	# Classement Game Center du mode joué (pas en duel)
-	if leaderboards.is_available() and mode != Mode.DUEL:
+	# Classement Game Center du mode joué (pas en duel ni en snake, qui n'en ont pas)
+	if leaderboards.is_available() and mode != Mode.DUEL and mode != Mode.SNAKE:
 		var board := _add_button("LEADERBOARD", func() -> void: leaderboards.show(_current_leaderboard()))
 		_style_button(board, Color("04141c"), GREEN, 10)
 
