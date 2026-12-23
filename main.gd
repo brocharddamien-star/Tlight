@@ -40,9 +40,9 @@ const CIRCUITS: Array[String] = [
 	"U3 L2 U3 L2 U3 L4 D2 L2 D2 L2 D3 R3 D2 R3 D2 R3 U1 R3 U1",  # dans l'autre sens, tout en escaliers
 	"U4 R2 U3 R3 D2 R3 U4 R3 D4 R2 D3 L3 D3 L2 U2 L4 D3 L4 U2",  # en dents de scie
 	"U3 R3 U3 R3 D3 R3 U3 R3 D4 L2 D4 L3 U2 L3 D3 L4 U3",  # vagues, jamais plus de 4 cases droites
-	"U4 L5 U6 R4 D3 R2 U3 R8 D14 L9 U4",
-	"U3 R1 U3 L1 U3 R6 D2 R1 D2 L1 D2 R1 D6 L7 U3",
-	"U6 R2 D3 R2 U6 R3 D2 R1 D2 L1 D2 R4 D8 L11 U5",
+	"U3 R2 U3 L2 U2 L3 D2 L3 U2 L3 D3 R2 D3 L2 D3 R3 U2 R3 D2 R3 U1",  # créneaux, dans l'autre sens
+	"U2 R2 U3 L2 U3 R3 D2 R3 U2 R3 D3 L1 D3 R2 D3 L3 U1 L3 D2 L4 U2",  # zigzags serrés
+	"U2 L2 U2 R1 U2 L3 U2 R4 D1 R2 U1 R4 D3 L2 D2 R2 D3 L2 U1 L2 D2 L2 U1",  # le plus tordu
 ]
 const CIRCUIT_LAPS := 10
 const CIRCUIT_LAP_GAIN := 1.07    # chaque tour : 7 % plus vite que le précédent (x1,84 au 10e)
