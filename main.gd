@@ -26,7 +26,7 @@ const SURVIVAL_RAMP := 30.0
 # il faut tenir TRACK_TIME secondes pour réussir.
 const TRACK_LEVELS := 40
 const TRACK_KMH_STEP := 100.0    # niveaux 1 à 11 : 100 km/h de plus à chaque niveau
-const TRACK_FAST_LEVEL := 11     # après lui : +10 km/h jusqu'au niveau 20, puis +1 km/h, et plus de demi-tours d'affilée
+const TRACK_FAST_LEVEL := 11     # après lui : +10 km/h par niveau (1390 km/h au 40), et plus de demi-tours d'affilée
 const TRACK_TIME := 30.0
 const CORRIDOR_BEHIND := 3   # cases de couloir gardées derrière la moto
 const CORRIDOR_AHEAD := 25   # cases de couloir construites devant elle
@@ -1682,9 +1682,7 @@ func is_track_unlocked(number: int) -> bool:
 func track_kmh(number: int) -> float:
 	if number <= TRACK_FAST_LEVEL:
 		return number * TRACK_KMH_STEP
-	if number <= 20:
-		return TRACK_FAST_LEVEL * TRACK_KMH_STEP + (number - TRACK_FAST_LEVEL) * 10.0
-	return TRACK_FAST_LEVEL * TRACK_KMH_STEP + (20 - TRACK_FAST_LEVEL) * 10.0 + (number - 20)
+	return TRACK_FAST_LEVEL * TRACK_KMH_STEP + (number - TRACK_FAST_LEVEL) * 10.0   # +10 km/h par niveau
 
 
 ## Sous-mode NIVEAU : les 40 niveaux, dix par page sur deux lignes, comme
