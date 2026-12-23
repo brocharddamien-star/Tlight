@@ -37,9 +37,9 @@ const CIRCUITS: Array[String] = [
 	"U5 R4 D2 R4 U2 R4 D10 L12 U5",
 	"U6 R2 D4 R2 U4 R2 D4 R2 U4 R3 D10 L11 U4",
 	"U3 R3 U3 R3 U3 R3 D12 L9 U3",
-	"U8 L6 D3 L2 D3 R2 D3 L4 D4 R10 U5",          # dans l'autre sens, avec une chicane
-	"U10 R4 D4 R4 U6 R4 D12 L4 U2 L4 D4 L4 U2",  # en éclair
-	"U9 R3 D3 R3 D3 R3 U6 R3 D12 L12 U3",        # escalier qui descend, puis un pic
+	"U3 L2 U3 L2 U3 L4 D2 L2 D2 L2 D3 R3 D2 R3 D2 R3 U1 R3 U1",  # dans l'autre sens, tout en escaliers
+	"U4 R2 U3 R3 D2 R3 U4 R3 D4 R2 D3 L3 D3 L2 U2 L4 D3 L4 U2",  # en dents de scie
+	"U3 R3 U3 R3 D3 R3 U3 R3 D4 L2 D4 L3 U2 L3 D3 L4 U3",  # vagues, jamais plus de 4 cases droites
 	"U4 L5 U6 R4 D3 R2 U3 R8 D14 L9 U4",
 	"U3 R1 U3 L1 U3 R6 D2 R1 D2 L1 D2 R1 D6 L7 U3",
 	"U6 R2 D3 R2 U6 R3 D2 R1 D2 L1 D2 R4 D8 L11 U5",
