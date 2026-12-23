@@ -39,7 +39,7 @@ const CIRCUITS: Array[String] = [
 	"U3 R3 U3 R3 U3 R3 D12 L9 U3",
 	"U3 L3 U3 R3 U3 R3 D3 R3 D3 L3 D4 L3 U1",  # en croix
 	"U4 R2 U3 R3 D2 R3 U4 R3 D4 R2 D3 L3 D3 L2 U2 L4 D3 L4 U2",  # en dents de scie
-	"U2 R1 U2 L1 U2 R3 D1 R2 U1 R3 D3 L1 D2 R1 D3 L3 U1 L2 D1 L3 U2",  # chicanes d'une case, 3 cases droites au plus
+	"U2 R1 U2 L1 U2 R2 D1 R1 U1 R2 D1 R1 U1 R2 D2 L1 D2 R1 D2 L1 D2 L2 U1 L1 D1 L2 U1 L1 D1 L1 U2",  # chicanes partout, 2 cases droites au plus
 	"U3 R2 U3 L2 U3 R2 U3 R3 D3 L2 D3 R2 D3 L2 D4 L3 U1",  # serpent, haut et étroit
 	"U2 R2 U2 R2 U2 R2 U2 R3 D3 L2 D2 L2 D2 L2 D2 L3 U1",  # escalier en diagonale, aller et retour
 	"U3 L2 U3 L2 U3 L4 D2 L2 D2 L2 D3 R3 D2 R3 D2 R3 U1 R3 U1",  # dans l'autre sens, tout en escaliers
