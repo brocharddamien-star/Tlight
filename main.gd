@@ -9,6 +9,7 @@ extends Node3D
 
 const Maze := preload("res://maze.gd")
 const MapView := preload("res://map_view.gd")
+const CircuitMap := preload("res://circuit_map.gd")
 const Corridor := preload("res://corridor.gd")
 const CallIcon := preload("res://call_icon.gd")
 const Arena := preload("res://arena.gd")
@@ -28,6 +29,24 @@ const TRACK_LEVELS := 40
 const TRACK_KMH_STEP := 100.0    # niveaux 1 à 11 : 100 km/h de plus à chaque niveau
 const TRACK_FAST_LEVEL := 11     # après lui : +10 km/h par niveau (1390 km/h au 40), et plus de demi-tours d'affilée
 const TRACK_TIME := 30.0
+# Circuits du rallye : une boucle fermée, 10 tours, un peu plus vite à chaque tour.
+# Chaque circuit : des déplacements en cases depuis le départ (U haut, D bas,
+# L gauche, R droite) ; il part vers le haut et revient au départ par en dessous.
+const CIRCUITS: Array[String] = [
+	"U4 R8 D8 L8 U4",
+	"U5 R4 D2 R4 U2 R4 D10 L12 U5",
+	"U6 R2 D4 R2 U4 R2 D4 R2 U4 R3 D10 L11 U4",
+	"U3 R3 U3 R3 U3 R3 D12 L9 U3",
+	"U8 R3 D5 R2 U5 R3 D12 L8 U4",
+	"U7 R10 D11 L4 U5 L2 D5 L4 U4",
+	"U6 R1 D5 R1 U5 R1 D5 R1 U5 R4 D10 L8 U4",
+	"U4 L5 U6 R4 D3 R2 U3 R8 D14 L9 U4",
+	"U3 R1 U3 L1 U3 R6 D2 R1 D2 L1 D2 R1 D6 L7 U3",
+	"U6 R2 D3 R2 U6 R3 D2 R1 D2 L1 D2 R4 D8 L11 U5",
+]
+const CIRCUIT_LAPS := 10
+const CIRCUIT_LAP_GAIN := 1.07    # chaque tour : 7 % plus vite que le précédent (x1,84 au 10e)
+const FREE_CIRCUITS := 3
 const CORRIDOR_BEHIND := 3   # cases de couloir gardées derrière la moto
 const CORRIDOR_AHEAD := 25   # cases de couloir construites devant elle
 const FLOOR_SIZE := 800.0    # sol du mode survie, qui suit la moto
@@ -97,6 +116,11 @@ var unlocked := 1                  # niveau ouvert même sans record (voir _load
 var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie en solo, en secondes
 var rally := true                  # le couloir annonce ses virages (toujours vrai désormais)
+var circuit := false                # rallye : sous-mode CIRCUIT (prioritaire sur track_levels)
+var circuit_level := 1
+var circuit_lap := 0                # tours déjà bouclés
+var circuit_done := {}              # circuit réussi -> meilleur temps des 10 tours
+var circuit_map: CircuitMap
 var track_levels := false          # survie : SURVIE (sans fin) ou NIVEAU (40 niveaux de 30 s)
 var track_level := 1               # niveau choisi en sous-mode NIVEAU
 var track_done := {}               # niveaux réussis en sous-mode NIVEAU
@@ -288,6 +312,8 @@ func show_menu() -> void:
 			subtitle += "\nFree version: the run stops after one minute."
 		if track_levels:
 			subtitle = "Last %d seconds at a fixed speed: 100 km/h on level 1, 200 on level 2..." % TRACK_TIME
+		if circuit:
+			subtitle = "%d laps of a closed circuit, a little faster every lap. Finish them all to clear it!" % CIRCUIT_LAPS
 	elif mode == Mode.ARENA:
 		subtitle = "An empty arena, bots, light walls. Last one alive wins!"
 	elif mode == Mode.SNAKE:
@@ -314,7 +340,9 @@ func show_menu() -> void:
 		_add_message("Best score: %d" % snake_record, 18, GREEN)
 	else:
 		_add_survival_picker()
-		if track_levels:
+		if circuit:
+			_add_circuit_grid()
+		elif track_levels:
 			_add_track_grid()
 		else:
 			var best := _format_time(_survival_best()) if _survival_best() > 0.0 else "--"
@@ -331,6 +359,8 @@ func show_menu() -> void:
 			start_button.text = "START GAME: SNAKE"
 		if mode == Mode.SURVIVAL:
 			start_button.text = "START GAME: LEVEL %d" % track_level if track_levels else "START GAME: SURVIVAL"
+			if circuit:
+				start_button.text = "START GAME: CIRCUIT %d" % circuit_level
 		start_button.grab_focus()
 
 
@@ -384,6 +414,8 @@ func load_level(number: int) -> void:
 	base_speed = maze.base_speed
 	ideal_time = (maze.solution.size() - 1) * CELL / base_speed
 	_set_arena_layout(false)
+	map_view.visible = true
+	circuit_map.visible = false
 	_new_level_root()
 	_make_floor()
 	wall_rects.clear()
@@ -401,13 +433,24 @@ func load_survival() -> void:
 	base_speed = SURVIVAL_SPEED
 	if track_levels:
 		base_speed = track_kmh(track_level) / KMH_PER_UNIT
+	circuit_lap = 0
+	if circuit:
+		corridor.set_circuit(CIRCUITS[circuit_level - 1])
+		base_speed = circuit_kmh(circuit_level) / KMH_PER_UNIT
 	ideal_time = SURVIVAL_RAMP
 	_set_arena_layout(false)
 	_new_level_root()
 	_make_endless_floor()
 	corridor_root = null
 	level_label.text = "LEVEL %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_kmh(track_level))] if track_levels else "SURVIVAL"
-	_show_map(false)
+	_show_map(circuit)
+	map_view.visible = not circuit
+	circuit_map.visible = circuit
+	# Avec la carte, le panneau d'infos est deux fois plus court : icône plus petite
+	call_icon.custom_minimum_size = Vector2(60, 60) if circuit else Vector2(104, 104)
+	if circuit:
+		circuit_map.show_loop(corridor.loop)
+		_update_lap_label()
 	_reset()
 	call_box.hide()   # montré au départ, pas sous le menu
 	_update_call()
@@ -449,6 +492,8 @@ func _show_map(visible_map: bool) -> void:
 
 ## Vitesse après un certain temps de jeu : elle monte de plus en plus vite.
 func speed_at(time: float) -> float:
+	if mode == Mode.SURVIVAL and circuit:
+		return base_speed * pow(CIRCUIT_LAP_GAIN, circuit_lap)   # fixe pendant un tour
 	if mode == Mode.SURVIVAL and track_levels:
 		return base_speed   # vitesse fixe, sans accélération
 	var ratio := time / ideal_time
@@ -457,10 +502,19 @@ func speed_at(time: float) -> float:
 
 func step(delta: float) -> void:
 	elapsed += delta
-	if mode == Mode.SURVIVAL and track_levels and elapsed >= TRACK_TIME:
+	if mode == Mode.SURVIVAL and circuit:
+		var lap := corridor_index / corridor.loop.size()
+		if lap >= CIRCUIT_LAPS:
+			_win_circuit()
+			return
+		if lap != circuit_lap:
+			circuit_lap = lap
+			_update_lap_label()
+		circuit_map.move_bike(_flat(bike.position) / CELL)
+	elif mode == Mode.SURVIVAL and track_levels and elapsed >= TRACK_TIME:
 		_win_track()
 		return
-	if mode == Mode.SURVIVAL and not track_levels and not full_version() and elapsed >= FREE_SURVIVAL_TIME:
+	if mode == Mode.SURVIVAL and not track_levels and not circuit and not full_version() and elapsed >= FREE_SURVIVAL_TIME:
 		elapsed = FREE_SURVIVAL_TIME
 		free_limit_hit = true
 		_update_infos()
@@ -686,6 +740,11 @@ func _lose(cause: String) -> void:
 		return
 	var message := "%s\nYou lasted %s, over %s, up to %d km/h." % [cause, _format_time(elapsed),
 			_format_distance(distance), roundi(speed * KMH_PER_UNIT)]
+	if circuit:
+		_show_overlay("GAME OVER", RED, "%s\nYou crashed on lap %d of %d, circuit %d." % [cause,
+				circuit_lap + 1, CIRCUIT_LAPS, circuit_level], 0.75)
+		_add_end_buttons()
+		return
 	if track_levels:
 		_show_overlay("GAME OVER", RED, "%s\nYou lasted %s of %d s on level %d." % [cause,
 				_format_time(elapsed), TRACK_TIME, track_level], 0.75)
@@ -705,6 +764,97 @@ func _lose(cause: String) -> void:
 	else:
 		_add_message("Personal best: %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
 	_add_end_buttons()
+
+
+## Sous-mode CIRCUIT : les 10 tours sont bouclés.
+func _win_circuit() -> void:
+	state = State.WON
+	music.stop()
+	var best: float = circuit_done.get(circuit_level, 0.0)
+	var message := "Circuit %d cleared: %d laps in %s, up to %d km/h." % [circuit_level, CIRCUIT_LAPS,
+			_format_time(elapsed), roundi(speed * KMH_PER_UNIT)]
+	if best == 0.0 or elapsed < best:
+		circuit_done[circuit_level] = elapsed
+		if best > 0.0:
+			message += "\nNew best time! (previous: %s)" % _format_time(best)
+		_save_records()
+	if circuit_level == CIRCUITS.size():
+		message += "\nWell done, that was the last circuit!"
+	elif _paid_only(circuit_level + 1, FREE_CIRCUITS):
+		free_limit_hit = true
+		message += "\nThat was the last circuit of the free version."
+	_show_overlay("CIRCUIT CLEARED!", GREEN, message, 0.75)
+	_add_end_buttons()
+
+
+func next_circuit() -> void:
+	circuit_level += 1
+	start_game()
+
+
+func circuit_kmh(number: int) -> float:
+	return 400.0 + 40.0 * (number - 1)   # 1er tour : 400 km/h au circuit 1, 760 au circuit 10
+
+
+func is_circuit_unlocked(number: int) -> bool:
+	if _paid_only(number, FREE_CIRCUITS):
+		return false
+	return number == 1 or circuit_done.has(number - 1) or circuit_done.has(number)
+
+
+func _update_lap_label() -> void:
+	level_label.text = "CIRCUIT %d / %d · LAP %d / %d · %d km/h" % [circuit_level, CIRCUITS.size(),
+			mini(circuit_lap + 1, CIRCUIT_LAPS), CIRCUIT_LAPS, roundi(speed_at(0.0) * KMH_PER_UNIT)]
+
+
+## Sous-mode CIRCUIT : les 10 circuits, sur une page de deux lignes.
+func _add_circuit_grid() -> void:
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	overlay_box.add_child(grid)
+	page_buttons.clear()
+	level_buttons.clear()
+	for i in range(1, CIRCUITS.size() + 1):
+		var button := Button.new()
+		var info := _format_time(circuit_done[i]) if circuit_done.has(i) else "%d km/h" % roundi(circuit_kmh(i))
+		if _paid_only(i, FREE_CIRCUITS):
+			info = "full version"
+		elif not is_circuit_unlocked(i):
+			info = "locked"
+			button.disabled = true
+			button.focus_mode = Control.FOCUS_NONE
+		button.text = "%d\n%s" % [i, info]
+		button.custom_minimum_size = Vector2(96, 48)
+		button.add_theme_font_size_override("font_size", 13)
+		button.pressed.connect(_select_circuit.bind(i))
+		grid.add_child(button)
+		level_buttons.append(button)
+	if not is_circuit_unlocked(circuit_level):
+		circuit_level = 1
+	_color_circuit_buttons()
+
+
+func _select_circuit(number: int) -> void:
+	if _paid_only(number, FREE_CIRCUITS):
+		_show_offer()
+		return
+	if not is_circuit_unlocked(number):
+		return
+	circuit_level = number
+	load_survival()
+	_color_circuit_buttons()
+	start_button.text = "START GAME: CIRCUIT %d" % circuit_level
+	start_button.grab_focus()
+
+
+func _color_circuit_buttons() -> void:
+	for i in level_buttons.size():
+		var n := i + 1
+		var color := ORANGE if n == circuit_level else (GREEN if circuit_done.has(n) else MUTED)
+		if _paid_only(n, FREE_CIRCUITS):
+			color = YELLOW
+		_style_button(level_buttons[i], Color(color, 0.2 if n == circuit_level else 0.05), color, 8)
 
 
 ## Sous-mode NIVEAU : la moto a tenu les 30 secondes.
@@ -812,6 +962,9 @@ func _load_records() -> void:
 		for key in file.get_section_keys("arene"):
 			arena_wins[key] = file.get_value("arene", key)
 	snake_record = file.get_value("snake", "record", 0)
+	for i in range(1, CIRCUITS.size() + 1):
+		if file.has_section_key("circuit", "circuit_%d" % i):
+			circuit_done[i] = file.get_value("circuit", "circuit_%d" % i)
 
 
 func _save_records() -> void:
@@ -831,6 +984,8 @@ func _save_records() -> void:
 		file.set_value("arene", key, arena_wins[key])
 	if snake_record > 0:
 		file.set_value("snake", "record", snake_record)
+	for i: int in circuit_done:
+		file.set_value("circuit", "circuit_%d" % i, circuit_done[i])
 	if file.save(records_path) != OK:
 		push_warning("Impossible d'enregistrer les records")
 
@@ -1005,6 +1160,9 @@ func _start_trail_segment() -> void:
 ## Efface ce qui a plus de TRAIL_LIFETIME secondes : le bout du mur refait le
 ## trajet de la moto, à la vitesse qu'elle avait à ce moment-là.
 func _erase_old_trail(delta: float) -> void:
+	if mode == Mode.SURVIVAL and circuit:
+		_trim_trail(0.6 * corridor.loop.size() * CELL)
+		return
 	if elapsed <= TRAIL_LIFETIME:
 		return
 	var distance := speed_at(elapsed - TRAIL_LIFETIME) * delta
@@ -1014,6 +1172,24 @@ func _erase_old_trail(delta: float) -> void:
 		trail_meshes.pop_front().queue_free()
 	var next := trail_points[1] if trail_points.size() > 1 else _flat(bike.position)
 	trail_points[0] = trail_points[0].move_toward(next, distance)
+
+
+## Circuit : on repasse au même endroit à chaque tour, donc le mur de lumière
+## ne doit pas durer un tour entier. Il garde au plus `max_length` (en unités),
+## en effaçant son bout le plus ancien.
+func _trim_trail(max_length: float) -> void:
+	var total := 0.0
+	for k in range(1, trail_points.size()):
+		total += trail_points[k - 1].distance_to(trail_points[k])
+	total += trail_points[-1].distance_to(_flat(bike.position))
+	var extra := total - max_length
+	while extra > 0.0 and trail_points.size() > 1 and extra >= trail_points[0].distance_to(trail_points[1]):
+		extra -= trail_points[0].distance_to(trail_points[1])
+		trail_points.pop_front()
+		trail_meshes.pop_front().queue_free()
+	if extra > 0.0:
+		var next := trail_points[1] if trail_points.size() > 1 else _flat(bike.position)
+		trail_points[0] = trail_points[0].move_toward(next, extra)
 
 
 ## Ajuste le pan de mur le plus ancien, qui s'efface, et le dernier, qui suit la moto.
@@ -1172,7 +1348,7 @@ func _make_walls(walls: Array[Vector4], parent: Node3D) -> void:
 ## Renvoie false si elle est revenue en arrière (après un demi-tour).
 func _follow_corridor() -> bool:
 	var cell := Vector2i((_flat(bike.position) / CELL).floor())
-	var i: int = corridor.index.get(cell, -1)
+	var i: int = corridor.rank_of(cell, corridor_index)
 	if i < corridor_index:
 		return false
 	if i > corridor_index:
@@ -1352,6 +1528,10 @@ func _make_ui() -> void:
 	map_view = MapView.new()
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_box.add_child(map_view)
+	circuit_map = CircuitMap.new()
+	circuit_map.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	circuit_map.hide()
+	map_box.add_child(circuit_map)
 
 	# Infos, en bas à droite
 	var info_box := _side_panel(ui, 0.5, 1.0, "INFO")
@@ -1653,20 +1833,23 @@ func _add_survival_picker() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
-	for entry: Array in [[false, "SURVIVAL"], [true, "LEVELS"]]:
+	var current := 2 if circuit else (1 if track_levels else 0)
+	for entry: Array in [[0, "SURVIVAL"], [1, "LEVELS"], [2, "CIRCUIT"]]:
 		var button := Button.new()
 		button.text = entry[1]
 		button.custom_minimum_size = Vector2(140, 38)
 		button.add_theme_font_size_override("font_size", 15)
-		var on: bool = entry[0] == track_levels
+		var on: bool = entry[0] == current
 		var color := ORANGE if on else MUTED
 		_style_button(button, Color(color, 0.2 if on else 0.04), color, 8)
 		button.pressed.connect(_select_rally.bind(entry[0]))
 		row.add_child(button)
 
 
-func _select_rally(on: bool) -> void:
-	track_levels = on
+## 0 = SURVIVAL, 1 = LEVELS, 2 = CIRCUIT.
+func _select_rally(kind: int) -> void:
+	track_levels = kind == 1
+	circuit = kind == 2
 	show_menu()
 
 
@@ -1766,6 +1949,8 @@ func _add_end_buttons() -> void:
 		buttons.append(unlock)
 	elif state == State.WON and mode == Mode.LABYRINTH and level < Maze.LEVELS.size():
 		buttons.append(_add_button("NEXT LEVEL", next_level))
+	elif state == State.WON and mode == Mode.SURVIVAL and circuit and circuit_level < CIRCUITS.size():
+		buttons.append(_add_button("NEXT CIRCUIT", next_circuit))
 	elif state == State.WON and mode == Mode.SURVIVAL and track_levels and track_level < TRACK_LEVELS:
 		buttons.append(_add_button("NEXT LEVEL", next_track_level))
 	buttons.append(_add_button("PLAY AGAIN", start_game))
@@ -1774,7 +1959,7 @@ func _add_end_buttons() -> void:
 		button.reparent(row)
 	buttons[0].grab_focus()
 	# Classement Game Center du mode joué (pas en duel ni en snake, qui n'en ont pas)
-	if leaderboards.is_available() and mode != Mode.DUEL and mode != Mode.SNAKE:
+	if leaderboards.is_available() and mode != Mode.DUEL and mode != Mode.SNAKE and not (mode == Mode.SURVIVAL and circuit):
 		var board := _add_button("LEADERBOARD", func() -> void: leaderboards.show(_current_leaderboard()))
 		_style_button(board, Color("04141c"), GREEN, 10)
 
@@ -1826,6 +2011,12 @@ func _label(text: String, font_size: int, color: Color, spacing := 1) -> Label:
 func _update_infos() -> void:
 	speed_label.text = "%d km/h" % roundi(speed * KMH_PER_UNIT)
 	chrono_label.text = _format_time(elapsed)
+	if mode == Mode.SURVIVAL and circuit:
+		var best: float = circuit_done.get(circuit_level, 0.0)
+		record_label.text = _format_time(best) if best > 0.0 else "--"
+		world_best_label.visible = false
+		world_best_title.visible = false
+		return
 	if mode == Mode.SURVIVAL:
 		# En survie, le chrono passe au vert quand on bat son record
 		var best := _survival_best()

@@ -24,6 +24,8 @@ var _dir := Vector2i.UP
 var _left := FIRST_STRAIGHT       # cases restantes avant le prochain virage
 var rally := false
 var no_u_streak := false   # niveaux rapides : jamais deux demi-tours de suite
+var loop: Array[Vector2i] = []   # circuit : les cases d'un tour (vide hors circuit)
+var _loop_rank := {}              # circuit : case -> rang dans le tour
 var _last_was_u := false   # le dernier morceau a fait faire demi-tour (demi-tour ou double virage)
 
 
@@ -33,8 +35,48 @@ func _init(rally_mode := false, fast := false) -> void:
 	rng.randomize()
 
 
+## Circuit : une boucle fermée, décrite par des déplacements (« U4 R8 D8 L8 U4 » :
+## 4 cases vers le haut, 8 à droite...). Elle part de la case (0, 0) vers le haut
+## et y revient par en dessous, donc on enchaîne les tours sans à-coup. Le couloir
+## est ce tour répété autant de fois qu'il faut.
+func set_circuit(moves: String) -> void:
+	rally = true
+	var steps := {"U": Vector2i.UP, "D": Vector2i.DOWN, "L": Vector2i.LEFT, "R": Vector2i.RIGHT}
+	loop = [Vector2i.ZERO]
+	for move in moves.split(" "):
+		for k in int(move.substr(1)):
+			loop.append(loop[-1] + steps[move[0]])
+	loop.pop_back()   # la dernière case est le départ
+	_loop_rank.clear()
+	for i in loop.size():
+		_loop_rank[loop[i]] = i
+	cells = [Vector2i.ZERO]
+	index = {}
+
+
+## Rang d'une case dans le couloir. En circuit, la même case revient à chaque
+## tour : on prend le rang le plus proche de `near` (là où est la moto).
+func rank_of(cell: Vector2i, near: int) -> int:
+	if loop.is_empty():
+		return index.get(cell, -1)
+	if not _loop_rank.has(cell):
+		return -1
+	var n := loop.size()
+	var base: int = _loop_rank[cell]
+	var best := -1
+	for lap in range(near / n - 1, near / n + 2):
+		var r := lap * n + base
+		if r >= 0 and (best < 0 or absi(r - near) < absi(best - near)):
+			best = r
+	return best
+
+
 ## Prolonge le couloir jusqu'à avoir au moins `count` cases.
 func extend_to(count: int) -> void:
+	if not loop.is_empty():
+		while cells.size() < count:
+			cells.append(loop[cells.size() % loop.size()])
+		return
 	if rally:
 		while cells.size() < count:
 			_add_rally_piece()
