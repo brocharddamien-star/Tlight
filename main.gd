@@ -10,6 +10,7 @@ extends Node3D
 const Maze := preload("res://maze.gd")
 const MapView := preload("res://map_view.gd")
 const Corridor := preload("res://corridor.gd")
+const WideTrack := preload("res://wide_track.gd")
 const CallIcon := preload("res://call_icon.gd")
 const Arena := preload("res://arena.gd")
 const Leaderboards := preload("res://leaderboards.gd")
@@ -98,6 +99,9 @@ var records := {}                  # niveau -> meilleur temps en secondes
 var survival_record := 0.0         # plus longue survie en solo, en secondes
 var rally := true                  # le couloir annonce ses virages (toujours vrai désormais)
 var track_levels := false          # survie : SURVIE (sans fin) ou NIVEAU (40 niveaux de 30 s)
+var wide := false                  # survie : sous-mode COULOIR (piste large qui rétrécit)
+var wide_record := 0.0             # couloir : plus longue survie, en secondes
+var _wide_built := -1              # couloir : rang où les murs ont été construits
 var track_level := 1               # niveau choisi en sous-mode NIVEAU
 var track_done := {}               # niveaux réussis en sous-mode NIVEAU
 var rally_record := 0.0            # plus longue survie (sous-mode SURVIE, virages annoncés)
@@ -288,6 +292,8 @@ func show_menu() -> void:
 			subtitle += "\nFree version: the run stops after one minute."
 		if track_levels:
 			subtitle = "Last %d seconds at a fixed speed: 100 km/h on level 1, 200 on level 2..." % TRACK_TIME
+		if wide:
+			subtitle = "A very wide track that gets narrower every 20 seconds, down to the width of your bike. Survive as long as you can!"
 	elif mode == Mode.ARENA:
 		subtitle = "An empty arena, bots, light walls. Last one alive wins!"
 	elif mode == Mode.SNAKE:
@@ -331,6 +337,8 @@ func show_menu() -> void:
 			start_button.text = "START GAME: SNAKE"
 		if mode == Mode.SURVIVAL:
 			start_button.text = "START GAME: LEVEL %d" % track_level if track_levels else "START GAME: SURVIVAL"
+			if wide:
+				start_button.text = "START GAME: CORRIDOR"
 		start_button.grab_focus()
 
 
@@ -398,6 +406,7 @@ func load_level(number: int) -> void:
 ## Mode survie : un couloir tout neuf, construit au fur et à mesure.
 func load_survival() -> void:
 	corridor = Corridor.new(rally, track_levels and track_level > TRACK_FAST_LEVEL)
+	_wide_built = -1
 	base_speed = SURVIVAL_SPEED
 	if track_levels:
 		base_speed = track_kmh(track_level) / KMH_PER_UNIT
@@ -407,6 +416,10 @@ func load_survival() -> void:
 	_make_endless_floor()
 	corridor_root = null
 	level_label.text = "LEVEL %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_kmh(track_level))] if track_levels else "SURVIVAL"
+	if wide:
+		corridor = WideTrack.new(KMH_PER_UNIT, CELL)
+		base_speed = WideTrack.kmh_at(0.0) / KMH_PER_UNIT
+		_update_width_label()
 	_show_map(false)
 	_reset()
 	call_box.hide()   # montré au départ, pas sous le menu
@@ -449,6 +462,8 @@ func _show_map(visible_map: bool) -> void:
 
 ## Vitesse après un certain temps de jeu : elle monte de plus en plus vite.
 func speed_at(time: float) -> float:
+	if mode == Mode.SURVIVAL and wide:
+		return WideTrack.kmh_at(time) / KMH_PER_UNIT
 	if mode == Mode.SURVIVAL and track_levels:
 		return base_speed   # vitesse fixe, sans accélération
 	var ratio := time / ideal_time
@@ -698,9 +713,13 @@ func _lose(cause: String) -> void:
 	var best := _survival_best()
 	if elapsed > best:
 		var old := "" if best == 0.0 else "   (previous: %s)" % _format_time(best)
-		rally_record = elapsed
+		if wide:
+			wide_record = elapsed
+		else:
+			rally_record = elapsed
 		_save_records()
-		_post_scores()
+		if not wide:
+			_post_scores()
 		_add_message("NEW PERSONAL BEST!" + old, 18, ORANGE)
 	else:
 		_add_message("Personal best: %s   (%.2f s)" % [_format_time(best), elapsed - best], 15, MUTED)
@@ -804,6 +823,7 @@ func _load_records() -> void:
 			records[1] = file.get_value("labyrinthe", "niveau_1")
 	store.owned = file.get_value("achat", "complet", false)
 	survival_record = file.get_value("survie", "record", 0.0)
+	wide_record = file.get_value("survie", "couloir", 0.0)
 	rally_record = file.get_value("survie", "rallye", 0.0)
 	for i in range(1, TRACK_LEVELS + 1):
 		if file.get_value("survie_niveaux", "niveau_%d" % i, false):
@@ -823,6 +843,8 @@ func _save_records() -> void:
 		file.set_value("achat", "complet", true)
 	if survival_record > 0.0:
 		file.set_value("survie", "record", survival_record)
+	if wide_record > 0.0:
+		file.set_value("survie", "couloir", wide_record)
 	if rally_record > 0.0:
 		file.set_value("survie", "rallye", rally_record)
 	for i: int in track_done:
@@ -1171,6 +1193,8 @@ func _make_walls(walls: Array[Vector4], parent: Node3D) -> void:
 ## Quand la moto entre dans une nouvelle case, le couloir avance avec elle.
 ## Renvoie false si elle est revenue en arrière (après un demi-tour).
 func _follow_corridor() -> bool:
+	if wide:
+		return _follow_wide()
 	var cell := Vector2i((_flat(bike.position) / CELL).floor())
 	var i: int = corridor.index.get(cell, -1)
 	if i < corridor_index:
@@ -1180,6 +1204,31 @@ func _follow_corridor() -> bool:
 		_build_corridor()
 		_update_call()
 	return true
+
+
+## Couloir : la moto roule où elle veut entre les murs ; on suit son avancée le
+## long du milieu de la piste. Revenir loin en arrière, c'est faire demi-tour.
+func _follow_wide() -> bool:
+	var track: WideTrack = corridor
+	var i := track.rank_at(_flat(bike.position) / CELL, corridor_index)
+	if i < 0:
+		return true   # contre un mur : c'est le mur qui arrête la moto
+	if i < corridor_index - roundi((track.width_near(corridor_index) + 3.0) * WideTrack.FINE):
+		return false
+	if i > corridor_index:
+		corridor_index = i
+		_update_call()
+		_update_width_label()
+		# Les murs ne sont reconstruits que tous les 2 cases parcourues
+		if corridor_index - _wide_built >= 2 * WideTrack.FINE or _wide_built < 0:
+			_wide_built = corridor_index
+			_build_corridor()
+	return true
+
+
+func _update_width_label() -> void:
+	var track: WideTrack = corridor
+	level_label.text = "CORRIDOR · track width %.1f" % track.width_near(corridor_index)
 
 
 ## Rallye : affiche le prochain virage, et à combien de mètres il est.
@@ -1653,20 +1702,23 @@ func _add_survival_picker() -> void:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
-	for entry: Array in [[false, "SURVIVAL"], [true, "LEVELS"]]:
+	var current := 2 if wide else (1 if track_levels else 0)
+	for entry: Array in [[0, "SURVIVAL"], [1, "LEVELS"], [2, "CORRIDOR"]]:
 		var button := Button.new()
 		button.text = entry[1]
 		button.custom_minimum_size = Vector2(140, 38)
 		button.add_theme_font_size_override("font_size", 15)
-		var on: bool = entry[0] == track_levels
+		var on: bool = entry[0] == current
 		var color := ORANGE if on else MUTED
 		_style_button(button, Color(color, 0.2 if on else 0.04), color, 8)
 		button.pressed.connect(_select_rally.bind(entry[0]))
 		row.add_child(button)
 
 
-func _select_rally(on: bool) -> void:
-	track_levels = on
+## 0 = SURVIVAL, 1 = LEVELS, 2 = CORRIDOR.
+func _select_rally(kind: int) -> void:
+	track_levels = kind == 1
+	wide = kind == 2
 	show_menu()
 
 
@@ -1743,6 +1795,8 @@ func _color_track_buttons() -> void:
 
 
 func _survival_best() -> float:
+	if wide:
+		return wide_record
 	return rally_record
 
 
@@ -1774,7 +1828,7 @@ func _add_end_buttons() -> void:
 		button.reparent(row)
 	buttons[0].grab_focus()
 	# Classement Game Center du mode joué (pas en duel ni en snake, qui n'en ont pas)
-	if leaderboards.is_available() and mode != Mode.DUEL and mode != Mode.SNAKE:
+	if leaderboards.is_available() and mode != Mode.DUEL and mode != Mode.SNAKE and not (mode == Mode.SURVIVAL and wide):
 		var board := _add_button("LEADERBOARD", func() -> void: leaderboards.show(_current_leaderboard()))
 		_style_button(board, Color("04141c"), GREEN, 10)
 
@@ -1844,8 +1898,10 @@ func _update_infos() -> void:
 ## Ajoute le rang du joueur à son record, et affiche le n°1 mondial avec son
 ## pseudo. Le record mondial est caché là où Game Center n'existe pas.
 func _update_game_center_label() -> void:
-	world_best_label.visible = leaderboards.is_supported()
+	world_best_label.visible = leaderboards.is_supported() and not (mode == Mode.SURVIVAL and wide)
 	world_best_title.visible = world_best_label.visible
+	if mode == Mode.SURVIVAL and wide:
+		return   # pas de classement Game Center pour le couloir
 	var board := _current_leaderboard()
 	var entry := leaderboards.player_score(board)
 	if not entry.is_empty():

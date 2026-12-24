@@ -1,0 +1,170 @@
+extends "res://corridor.gd"
+## Rallye, sous-mode COULOIR : une piste très large qui rétrécit toutes les
+## 20 secondes, jusqu'à presque la largeur de la moto.
+##
+## La piste est une suite de tronçons droits, en zigzag : on monte, on part à
+## gauche ou à droite, on remonte... Elle ne redescend jamais, et chaque montée
+## est plus longue que la piste n'est large, donc deux tronçons ne se touchent
+## jamais, même quand elle est très large.
+##
+## Les cases de `cells` suivent le milieu de la piste, en quarts de case (pour
+## que la largeur change en douceur) ; les annonces de virages s'en servent comme
+## dans le rallye. La moto, elle, roule où elle veut entre les murs.
+
+const FINE := 4                  # quarts de case par case
+const STEP_TIME := 20.0          # la piste rétrécit toutes les 20 secondes...
+# ... de moins en moins à chaque fois, en cases (la moto en fait à peu près une)
+const WIDTHS: Array[float] = [9.0, 7.5, 6.25, 5.25, 4.5, 3.75, 3.0, 2.5, 2.0, 1.75, 1.5, 1.35, 1.25]
+const START_KMH := 800.0
+const END_KMH := 1000.0
+const RAMP_TIME := 200.0         # de 800 à 1000 km/h en 200 secondes, puis on n'accélère plus
+const AHEAD := 55.0              # cases de piste construites devant la moto
+const BEHIND := 3.0              # ... et derrière elle
+
+## Un tronçon : de `a` à `b` (en cases), demi-largeur `half` (en cases),
+## cases `start` à `start + length` de `cells`.
+var runs: Array[Dictionary] = []
+var _gen_time := 0.0             # temps estimé où la moto arrive au bout de la piste générée
+var _kmh_per_unit := 12.0
+var _cell_size := 16.0
+
+
+func _init(kmh_per_unit := 12.0, cell_size := 16.0) -> void:
+	super._init(true)
+	_kmh_per_unit = kmh_per_unit
+	_cell_size = cell_size
+	cells = [Vector2i.ZERO]
+	index = {}
+	_dir = Vector2i.UP
+	_add_run(Vector2i.UP, 10.0)   # première ligne droite, pour se lancer
+
+
+static func kmh_at(time: float) -> float:
+	return lerpf(START_KMH, END_KMH, clampf(time / RAMP_TIME, 0.0, 1.0))
+
+
+static func width_at(time: float) -> float:
+	return WIDTHS[mini(int(time / STEP_TIME), WIDTHS.size() - 1)]
+
+
+func extend_to(count: int) -> void:
+	while cells.size() < count:
+		_add_next_run()
+
+
+## Centre de la case fine `c`, en cases : la case 0 est le centre de la case (0, 0).
+func point(c: Vector2i) -> Vector2:
+	return Vector2(0.5, 0.5) + Vector2(c) / FINE
+
+
+func _add_next_run() -> void:
+	var width := width_at(_gen_time)
+	if _dir == Vector2i.UP:
+		_dir = Vector2i.LEFT if rng.randi() % 2 == 0 else Vector2i.RIGHT
+		_add_run(_dir, rng.randf_range(maxf(width, 4.0), maxf(width, 4.0) + 6.0))
+	else:
+		_dir = Vector2i.UP
+		# Une montée plus longue que la piste n'est large : les tronçons
+		# horizontaux du dessus et du dessous ne se touchent pas
+		_add_run(_dir, rng.randf_range(width + 2.0, width + 6.0))
+
+
+func _add_run(dir: Vector2i, length_cells: float) -> void:
+	var width := width_at(_gen_time)
+	var steps := maxi(roundi(length_cells * FINE), FINE)
+	var start := cells.size() - 1
+	var a: Vector2i = cells[-1]
+	for k in steps:
+		cells.append(cells[-1] + dir)
+	runs.append({a = point(a), b = point(cells[-1]), half = width / 2.0, start = start, length = steps, dir = Vector2(dir)})
+	var units := steps * _cell_size / FINE
+	_gen_time += units / (kmh_at(_gen_time) / _kmh_per_unit)
+
+
+## Le rectangle couvert par un tronçon (ses deux bouts compris), en cases.
+func run_rect(run: Dictionary) -> Rect2:
+	var lo: Vector2 = run.a.min(run.b)
+	var hi: Vector2 = run.a.max(run.b)
+	var half: float = run.half
+	return Rect2(lo - Vector2(half, half), hi - lo + Vector2(half, half) * 2.0)
+
+
+func run_of(i: int) -> int:
+	var k := runs.size() - 1
+	while k > 0 and runs[k].start > i:
+		k -= 1
+	return k
+
+
+## Rang (dans `cells`) du point `p` (en cases) sur la piste, près du rang `near` :
+## sa projection sur le milieu du tronçon où il se trouve. -1 s'il est hors piste.
+func rank_at(p: Vector2, near: int) -> int:
+	var best := -1
+	var k0 := run_of(near)
+	for k in range(maxi(k0 - 2, 0), mini(k0 + 3, runs.size())):
+		var run := runs[k]
+		if not run_rect(run).grow(0.05).has_point(p):
+			continue
+		var along: float = (p - run.a).dot(run.dir) * FINE
+		var r: int = run.start + clampi(roundi(along), 0, run.length)
+		best = maxi(best, r)
+	return best
+
+
+## Murs autour de la moto (`first` est son rang). Ce sont les bords de la
+## réunion des rectangles des tronçons proches : on la découpe en petite grille
+## sur les bords de ces rectangles, puis on garde chaque côté de case couverte
+## qui touche une case vide. Un tronçon de plus, devant, sert seulement à ne pas
+## fermer la piste au loin.
+func walls_between(first: int, _last: int) -> Array[Vector4]:
+	var lo := maxi(first - roundi(BEHIND * FINE), 0)
+	extend_to(first + roundi((AHEAD + 20.0) * FINE))
+	var k_lo := run_of(lo)
+	var k_hi := run_of(first + roundi(AHEAD * FINE))
+	var rects: Array[Rect2] = []
+	for k in range(k_lo, k_hi + 2):
+		rects.append(run_rect(runs[k]))
+	var shown := k_hi - k_lo + 1   # les derniers rectangles ne sont là que pour ouvrir le bout
+	var xs: Array[float] = []
+	var ys: Array[float] = []
+	for r in rects:
+		for x in [r.position.x, r.end.x]:
+			if not xs.has(x): xs.append(x)
+		for y in [r.position.y, r.end.y]:
+			if not ys.has(y): ys.append(y)
+	xs.sort()
+	ys.sort()
+	# 0 = vide, 1 = piste montrée, 2 = piste au-delà (ni mur, ni sol)
+	var nx := xs.size() - 1
+	var ny := ys.size() - 1
+	var cover := PackedInt32Array()
+	cover.resize(nx * ny)
+	for i in nx:
+		for j in ny:
+			var center := Vector2((xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0)
+			var value := 0
+			for n in rects.size():
+				if rects[n].has_point(center):
+					value = 1 if n < shown else 2
+					if value == 1:
+						break
+			cover[i * ny + j] = value
+	var walls: Array[Vector4] = []
+	for i in nx:
+		for j in ny:
+			if cover[i * ny + j] != 1:
+				continue
+			if i == 0 or cover[(i - 1) * ny + j] == 0:
+				walls.append(Vector4(xs[i], ys[j], xs[i], ys[j + 1]))
+			if i == nx - 1 or cover[(i + 1) * ny + j] == 0:
+				walls.append(Vector4(xs[i + 1], ys[j], xs[i + 1], ys[j + 1]))
+			if j == 0 or cover[i * ny + j - 1] == 0:
+				walls.append(Vector4(xs[i], ys[j], xs[i + 1], ys[j]))
+			if j == ny - 1 or cover[i * ny + j + 1] == 0:
+				walls.append(Vector4(xs[i], ys[j + 1], xs[i + 1], ys[j + 1]))
+	return walls
+
+
+## Largeur de la piste là où est la moto, en cases.
+func width_near(i: int) -> float:
+	return runs[run_of(i)].half * 2.0
