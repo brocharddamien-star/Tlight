@@ -13,9 +13,10 @@ extends "res://corridor.gd"
 
 const FINE := 4                  # quarts de case par case
 const STEP_TIME := 20.0          # la piste rétrécit toutes les 20 secondes...
-# ... de moins en moins à chaque fois, en cases (la moto en fait à peu près une)
-# (au minimum au bout de 5 minutes : 15 paliers de 20 s)
-const WIDTHS: Array[float] = [9.0, 8.0, 7.07, 6.21, 5.42, 4.69, 4.04, 3.45, 2.94, 2.49, 2.11, 1.8, 1.56, 1.39, 1.28, 1.25]
+# ... de moins en moins à chaque fois, en cases (une case = 16 unités, la moto en fait 0,44)
+# (au minimum au bout de 5 minutes : 15 paliers de 20 s ; 0,6 case = environ
+# 0,1 s pour réussir un virage à 1000 km/h, plus étroit serait injouable)
+const WIDTHS: Array[float] = [9.0, 7.92, 6.91, 5.98, 5.12, 4.33, 3.62, 2.99, 2.43, 1.94, 1.53, 1.2, 0.94, 0.75, 0.64, 0.6]
 const START_KMH := 800.0
 const END_KMH := 1000.0
 const RAMP_TIME := 300.0         # de 800 à 1000 km/h en 5 minutes, puis on n'accélère plus
