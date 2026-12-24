@@ -20,6 +20,9 @@ const WIDTHS: Array[float] = [9.0, 7.92, 6.91, 5.98, 5.12, 4.33, 3.62, 2.99, 2.4
 const START_KMH := 800.0
 const END_KMH := 1000.0
 const RAMP_TIME := 300.0         # de 800 à 1000 km/h en 5 minutes, puis on n'accélère plus
+const TWIST_START := 300.0       # après 5 minutes, les lignes droites raccourcissent...
+const TWIST_TIME := 120.0        # ... jusqu'à leur plus court 2 minutes plus tard
+const TWIST_MIN := 0.3           # (30 % de leur longueur, et jamais moins de 1,5 case)
 const AHEAD := 55.0              # cases de piste construites devant la moto
 const BEHIND := 3.0              # ... et derrière elle
 
@@ -78,14 +81,19 @@ func _width_for_new_run() -> float:
 
 func _add_next_run() -> void:
 	var width := _width_for_new_run()
+	# Après 5 minutes : des lignes droites de plus en plus courtes, donc de plus en plus de virages
+	var t := maxf(_gen_time, _now)
+	var twist := clampf(1.0 - (t - TWIST_START) / TWIST_TIME * (1.0 - TWIST_MIN), TWIST_MIN, 1.0)
 	if _dir == Vector2i.UP:
 		_dir = Vector2i.LEFT if rng.randi() % 2 == 0 else Vector2i.RIGHT
-		_add_run(_dir, rng.randf_range(maxf(width, 4.0), maxf(width, 4.0) + 6.0))
+		var length := rng.randf_range(maxf(width, 4.0), maxf(width, 4.0) + 6.0) * twist
+		_add_run(_dir, maxf(length, 1.5))
 	else:
 		_dir = Vector2i.UP
 		# Une montée plus longue que la piste n'est large : les tronçons
 		# horizontaux du dessus et du dessous ne se touchent pas
-		_add_run(_dir, rng.randf_range(width + 2.0, width + 6.0))
+		var length := rng.randf_range(width + 2.0, width + 6.0) * twist
+		_add_run(_dir, maxf(length, maxf(width + 1.0, 1.5)))
 
 
 func _add_run(dir: Vector2i, length_cells: float) -> void:
