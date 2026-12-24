@@ -14,10 +14,11 @@ extends "res://corridor.gd"
 const FINE := 4                  # quarts de case par case
 const STEP_TIME := 20.0          # la piste rétrécit toutes les 20 secondes...
 # ... de moins en moins à chaque fois, en cases (la moto en fait à peu près une)
-const WIDTHS: Array[float] = [9.0, 7.5, 6.25, 5.25, 4.5, 3.75, 3.0, 2.5, 2.0, 1.75, 1.5, 1.35, 1.25]
+# (au minimum au bout de 5 minutes : 15 paliers de 20 s)
+const WIDTHS: Array[float] = [9.0, 8.0, 7.07, 6.21, 5.42, 4.69, 4.04, 3.45, 2.94, 2.49, 2.11, 1.8, 1.56, 1.39, 1.28, 1.25]
 const START_KMH := 800.0
 const END_KMH := 1000.0
-const RAMP_TIME := 200.0         # de 800 à 1000 km/h en 200 secondes, puis on n'accélère plus
+const RAMP_TIME := 300.0         # de 800 à 1000 km/h en 5 minutes, puis on n'accélère plus
 const AHEAD := 55.0              # cases de piste construites devant la moto
 const BEHIND := 3.0              # ... et derrière elle
 
@@ -25,6 +26,7 @@ const BEHIND := 3.0              # ... et derrière elle
 ## cases `start` à `start + length` de `cells`.
 var runs: Array[Dictionary] = []
 var _gen_time := 0.0             # temps estimé où la moto arrive au bout de la piste générée
+var _now := 0.0                  # vrai temps de jeu, donné par set_time
 var _kmh_per_unit := 12.0
 var _cell_size := 16.0
 
@@ -57,8 +59,24 @@ func point(c: Vector2i) -> Vector2:
 	return Vector2(0.5, 0.5) + Vector2(c) / FINE
 
 
+## Le vrai chrono décide de la largeur : quand il passe un palier, tous les
+## tronçons pas encore atteints (après celui de la moto) rétrécissent d'un coup.
+## La piste ne peut qu'y gagner de la place entre ses tronçons.
+func set_time(now: float, bike_rank: int) -> void:
+	_now = now
+	var half := width_at(now) / 2.0
+	for k in range(run_of(bike_rank) + 1, runs.size()):
+		runs[k].half = minf(runs[k].half, half)
+
+
+## Largeur d'un nouveau tronçon : celle du moment où la moto devrait y arriver,
+## sans jamais être plus large que maintenant.
+func _width_for_new_run() -> float:
+	return width_at(maxf(_gen_time, _now))
+
+
 func _add_next_run() -> void:
-	var width := width_at(_gen_time)
+	var width := _width_for_new_run()
 	if _dir == Vector2i.UP:
 		_dir = Vector2i.LEFT if rng.randi() % 2 == 0 else Vector2i.RIGHT
 		_add_run(_dir, rng.randf_range(maxf(width, 4.0), maxf(width, 4.0) + 6.0))
@@ -70,7 +88,7 @@ func _add_next_run() -> void:
 
 
 func _add_run(dir: Vector2i, length_cells: float) -> void:
-	var width := width_at(_gen_time)
+	var width := _width_for_new_run()
 	var steps := maxi(roundi(length_cells * FINE), FINE)
 	var start := cells.size() - 1
 	var a: Vector2i = cells[-1]

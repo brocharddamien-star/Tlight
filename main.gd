@@ -102,6 +102,7 @@ var track_levels := false          # survie : SURVIE (sans fin) ou NIVEAU (40 ni
 var wide := false                  # survie : sous-mode COULOIR (piste large qui rétrécit)
 var wide_record := 0.0             # couloir : plus longue survie, en secondes
 var _wide_built := -1              # couloir : rang où les murs ont été construits
+var _wide_stage := 0               # couloir : palier de 20 s en cours
 var track_level := 1               # niveau choisi en sous-mode NIVEAU
 var track_done := {}               # niveaux réussis en sous-mode NIVEAU
 var rally_record := 0.0            # plus longue survie (sous-mode SURVIE, virages annoncés)
@@ -407,6 +408,7 @@ func load_level(number: int) -> void:
 func load_survival() -> void:
 	corridor = Corridor.new(rally, track_levels and track_level > TRACK_FAST_LEVEL)
 	_wide_built = -1
+	_wide_stage = 0
 	base_speed = SURVIVAL_SPEED
 	if track_levels:
 		base_speed = track_kmh(track_level) / KMH_PER_UNIT
@@ -472,6 +474,16 @@ func speed_at(time: float) -> float:
 
 func step(delta: float) -> void:
 	elapsed += delta
+	if mode == Mode.SURVIVAL and wide:
+		# Couloir : à chaque palier de 20 s, la piste devant la moto rétrécit
+		var stage := int(elapsed / WideTrack.STEP_TIME)
+		if stage != _wide_stage:
+			_wide_stage = stage
+			var track: WideTrack = corridor
+			track.set_time(elapsed, corridor_index)
+			_wide_built = corridor_index
+			_build_corridor()
+			_update_width_label()
 	if mode == Mode.SURVIVAL and track_levels and elapsed >= TRACK_TIME:
 		_win_track()
 		return
