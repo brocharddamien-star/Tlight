@@ -104,7 +104,10 @@ var wide_record := 0.0             # couloir : plus longue survie, en secondes
 var _wide_built := -1              # couloir : rang où les murs ont été construits
 var _wide_stage := 0               # couloir : palier de 20 s en cours
 var track_level := 1               # niveau choisi en sous-mode NIVEAU
-var track_done := {}               # niveaux réussis en sous-mode NIVEAU
+var track_done := {}               # niveaux réussis en sous-mode SPEED
+var corridor_done := {}            # niveaux réussis en sous-mode CORRIDOR
+var _speed_level := 1              # niveau choisi en SPEED...
+var _corridor_level := 1           # ... et en CORRIDOR (track_level est celui affiché)
 var rally_record := 0.0            # plus longue survie (sous-mode SURVIE, virages annoncés)
 var call_box: Control             # rallye : annonce du prochain virage...
 var call_icon: CallIcon            # ... avec son icône
@@ -294,7 +297,7 @@ func show_menu() -> void:
 		if track_levels:
 			subtitle = "Last %d seconds at a fixed speed: 100 km/h on level 1, 200 on level 2..." % TRACK_TIME
 		if wide:
-			subtitle = "A very wide track that gets narrower every 20 seconds, down to the width of your bike. Survive as long as you can!"
+			subtitle = "Last %d seconds at 1000 km/h on a track that gets narrower every level." % TRACK_TIME
 	elif mode == Mode.ARENA:
 		subtitle = "An empty arena, bots, light walls. Last one alive wins!"
 	elif mode == Mode.SNAKE:
@@ -339,7 +342,7 @@ func show_menu() -> void:
 		if mode == Mode.SURVIVAL:
 			start_button.text = "START GAME: LEVEL %d" % track_level if track_levels else "START GAME: SURVIVAL"
 			if wide:
-				start_button.text = "START GAME: CORRIDOR"
+				start_button.text = "START GAME: CORRIDOR %d" % track_level
 		start_button.grab_focus()
 
 
@@ -419,8 +422,8 @@ func load_survival() -> void:
 	corridor_root = null
 	level_label.text = "LEVEL %d / %d · %d km/h" % [track_level, TRACK_LEVELS, roundi(track_kmh(track_level))] if track_levels else "SURVIVAL"
 	if wide:
-		corridor = WideTrack.new(KMH_PER_UNIT, CELL)
-		base_speed = WideTrack.kmh_at(0.0) / KMH_PER_UNIT
+		corridor = WideTrack.new(KMH_PER_UNIT, CELL, track_level)
+		base_speed = WideTrack.LEVEL_KMH / KMH_PER_UNIT
 		_update_width_label()
 	_show_map(false)
 	_reset()
@@ -465,7 +468,7 @@ func _show_map(visible_map: bool) -> void:
 ## Vitesse après un certain temps de jeu : elle monte de plus en plus vite.
 func speed_at(time: float) -> float:
 	if mode == Mode.SURVIVAL and wide:
-		return WideTrack.kmh_at(time) / KMH_PER_UNIT
+		return WideTrack.LEVEL_KMH / KMH_PER_UNIT
 	if mode == Mode.SURVIVAL and track_levels:
 		return base_speed   # vitesse fixe, sans accélération
 	var ratio := time / ideal_time
@@ -474,16 +477,6 @@ func speed_at(time: float) -> float:
 
 func step(delta: float) -> void:
 	elapsed += delta
-	if mode == Mode.SURVIVAL and wide:
-		# Couloir : à chaque palier de 20 s, la piste devant la moto rétrécit
-		var stage := int(elapsed / WideTrack.STEP_TIME)
-		if stage != _wide_stage:
-			_wide_stage = stage
-			var track: WideTrack = corridor
-			track.set_time(elapsed, corridor_index)
-			_wide_built = corridor_index
-			_build_corridor()
-			_update_width_label()
 	if mode == Mode.SURVIVAL and track_levels and elapsed >= TRACK_TIME:
 		_win_track()
 		return
@@ -744,6 +737,9 @@ func _win_track() -> void:
 	music.stop()
 	var message := "Level %d cleared: %d seconds at %d km/h." % [track_level, TRACK_TIME,
 			roundi(track_kmh(track_level))]
+	if wide:
+		message = "Corridor level %d cleared: %d seconds at 1000 km/h, on a track %.1f wide." % [
+				track_level, TRACK_TIME, WideTrack.level_width(track_level)]
 	if track_level == TRACK_LEVELS:
 		message += "\nWell done, that was the last level!"
 	elif _paid_only(track_level + 1, FREE_TRACK_LEVELS):
@@ -753,10 +749,11 @@ func _win_track() -> void:
 		free_limit_hit = true
 		message += "\nThat was the last level of the free version."
 	_show_overlay("VICTORY!", GREEN, message, 0.9)
-	if not track_done.has(track_level):
-		track_done[track_level] = true
+	if not _levels_done().has(track_level):
+		_levels_done()[track_level] = true
 		_save_records()
-		_post_scores()
+		if not wide:
+			_post_scores()
 	_add_end_buttons()
 
 
@@ -840,6 +837,8 @@ func _load_records() -> void:
 	for i in range(1, TRACK_LEVELS + 1):
 		if file.get_value("survie_niveaux", "niveau_%d" % i, false):
 			track_done[i] = true
+		if file.get_value("couloir_niveaux", "niveau_%d" % i, false):
+			corridor_done[i] = true
 	if file.has_section("arene"):
 		for key in file.get_section_keys("arene"):
 			arena_wins[key] = file.get_value("arene", key)
@@ -861,6 +860,8 @@ func _save_records() -> void:
 		file.set_value("survie", "rallye", rally_record)
 	for i: int in track_done:
 		file.set_value("survie_niveaux", "niveau_%d" % i, true)
+	for i: int in corridor_done:
+		file.set_value("couloir_niveaux", "niveau_%d" % i, true)
 	for key: String in arena_wins:
 		file.set_value("arene", key, arena_wins[key])
 	if snake_record > 0:
@@ -1240,7 +1241,7 @@ func _follow_wide() -> bool:
 
 func _update_width_label() -> void:
 	var track: WideTrack = corridor
-	level_label.text = "CORRIDOR · track width %.1f" % track.width_near(corridor_index)
+	level_label.text = "CORRIDOR %d / %d · width %.1f" % [track_level, TRACK_LEVELS, track.width_near(corridor_index)]
 
 
 ## Rallye : affiche le prochain virage, et à combien de mètres il est.
@@ -1715,7 +1716,7 @@ func _add_survival_picker() -> void:
 	row.add_theme_constant_override("separation", 8)
 	overlay_box.add_child(row)
 	var current := 2 if wide else (1 if track_levels else 0)
-	for entry: Array in [[0, "SURVIVAL"], [1, "LEVELS"], [2, "CORRIDOR"]]:
+	for entry: Array in [[0, "SURVIVAL"], [1, "SPEED"], [2, "CORRIDOR"]]:
 		var button := Button.new()
 		button.text = entry[1]
 		button.custom_minimum_size = Vector2(140, 38)
@@ -1729,16 +1730,29 @@ func _add_survival_picker() -> void:
 
 ## 0 = SURVIVAL, 1 = LEVELS, 2 = CORRIDOR.
 func _select_rally(kind: int) -> void:
-	track_levels = kind == 1
+	# SPEED et CORRIDOR ont chacun leur niveau choisi
+	if track_levels:
+		if wide:
+			_corridor_level = track_level
+		else:
+			_speed_level = track_level
+	track_levels = kind == 1 or kind == 2
 	wide = kind == 2
+	if track_levels:
+		track_level = _corridor_level if wide else _speed_level
 	show_menu()
+
+
+## Niveaux réussis du sous-mode affiché (SPEED ou CORRIDOR).
+func _levels_done() -> Dictionary:
+	return corridor_done if wide else track_done
 
 
 ## Un niveau s'ouvre quand le précédent est réussi.
 func is_track_unlocked(number: int) -> bool:
 	if _paid_only(number, FREE_TRACK_LEVELS):
 		return false
-	return number == 1 or track_done.has(number - 1) or track_done.has(number)
+	return number == 1 or _levels_done().has(number - 1) or _levels_done().has(number)
 
 
 ## Vitesse d'un niveau RALLY : 100 km/h de plus par niveau jusqu'au 11
@@ -1766,6 +1780,8 @@ func _add_track_grid() -> void:
 	for i in range(1, TRACK_LEVELS + 1):
 		var button := Button.new()
 		var info := "%d km/h" % roundi(track_kmh(i))
+		if wide:
+			info = "width %.1f" % WideTrack.level_width(i)
 		if _paid_only(i, FREE_TRACK_LEVELS):
 			info = "full version"
 		elif not is_track_unlocked(i):
@@ -1793,14 +1809,14 @@ func _select_track_level(number: int) -> void:
 	track_level = number
 	load_survival()
 	_color_track_buttons()
-	start_button.text = "START GAME: LEVEL %d" % track_level
+	start_button.text = ("START GAME: CORRIDOR %d" if wide else "START GAME: LEVEL %d") % track_level
 	start_button.grab_focus()
 
 
 func _color_track_buttons() -> void:
 	for i in level_buttons.size():
 		var n := i + 1
-		var color := ORANGE if n == track_level else (GREEN if track_done.has(n) else MUTED)
+		var color := ORANGE if n == track_level else (GREEN if _levels_done().has(n) else MUTED)
 		if _paid_only(n, FREE_TRACK_LEVELS):
 			color = YELLOW
 		_style_button(level_buttons[i], Color(color, 0.2 if n == track_level else 0.05), color, 8)

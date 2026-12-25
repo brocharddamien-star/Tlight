@@ -1,6 +1,7 @@
 extends "res://corridor.gd"
-## Rallye, sous-mode COULOIR : une piste très large qui rétrécit toutes les
-## 20 secondes, jusqu'à presque la largeur de la moto.
+## Rallye, sous-mode COULOIR : 40 niveaux de 30 s à 1000 km/h, sur une piste
+## de plus en plus étroite d'un niveau à l'autre (9 cases de large au niveau 1,
+## 0,6 au niveau 30) ; du 31 au 40, elle reste à 0,6 mais tourne de plus en plus.
 ##
 ## La piste est une suite de tronçons droits, en zigzag : on monte, on part à
 ## gauche ou à droite, on remonte... Elle ne redescend jamais, et chaque montée
@@ -23,6 +24,8 @@ const RAMP_TIME := 300.0         # de 800 à 1000 km/h en 5 minutes, puis on n'a
 const TWIST_START := 300.0       # après 5 minutes, les lignes droites raccourcissent...
 const TWIST_TIME := 120.0        # ... jusqu'à leur plus court 2 minutes plus tard
 const TWIST_MIN := 0.3           # (30 % de leur longueur, et jamais moins de 1,5 case)
+const LEVEL_KMH := 1000.0        # niveaux : vitesse fixe
+const NARROW_LEVELS := 30        # niveaux où la piste rétrécit (de 9 à 0,6 case)
 const AHEAD := 55.0              # cases de piste construites devant la moto
 const BEHIND := 3.0              # ... et derrière elle
 
@@ -31,14 +34,16 @@ const BEHIND := 3.0              # ... et derrière elle
 var runs: Array[Dictionary] = []
 var _gen_time := 0.0             # temps estimé où la moto arrive au bout de la piste générée
 var _now := 0.0                  # vrai temps de jeu, donné par set_time
+var level := 0                   # niveau joué (0 : pas de niveau, la piste rétrécit avec le temps)
 var _kmh_per_unit := 12.0
 var _cell_size := 16.0
 
 
-func _init(kmh_per_unit := 12.0, cell_size := 16.0) -> void:
+func _init(kmh_per_unit := 12.0, cell_size := 16.0, level_number := 0) -> void:
 	super._init(true)
 	_kmh_per_unit = kmh_per_unit
 	_cell_size = cell_size
+	level = level_number
 	cells = [Vector2i.ZERO]
 	index = {}
 	_dir = Vector2i.UP
@@ -47,6 +52,18 @@ func _init(kmh_per_unit := 12.0, cell_size := 16.0) -> void:
 
 static func kmh_at(time: float) -> float:
 	return lerpf(START_KMH, END_KMH, clampf(time / RAMP_TIME, 0.0, 1.0))
+
+
+## Largeur de la piste d'un niveau, en cases : de 9 au niveau 1 à 0,6 au
+## niveau 30, en rétrécissant de moins en moins ; puis 0,6.
+static func level_width(number: int) -> float:
+	var t := clampf(float(number - 1) / (NARROW_LEVELS - 1), 0.0, 1.0)
+	return 0.6 + 8.4 * (1.0 - t) * (1.0 - t)
+
+
+## Niveaux 31 à 40 : les lignes droites raccourcissent (100 % au 30, 30 % au 40).
+static func level_twist(number: int) -> float:
+	return clampf(1.0 - float(number - NARROW_LEVELS) / 10.0 * (1.0 - TWIST_MIN), TWIST_MIN, 1.0)
 
 
 static func width_at(time: float) -> float:
@@ -76,6 +93,8 @@ func set_time(now: float, bike_rank: int) -> void:
 ## Largeur d'un nouveau tronçon : celle du moment où la moto devrait y arriver,
 ## sans jamais être plus large que maintenant.
 func _width_for_new_run() -> float:
+	if level > 0:
+		return level_width(level)
 	return width_at(maxf(_gen_time, _now))
 
 
@@ -84,6 +103,8 @@ func _add_next_run() -> void:
 	# Après 5 minutes : des lignes droites de plus en plus courtes, donc de plus en plus de virages
 	var t := maxf(_gen_time, _now)
 	var twist := clampf(1.0 - (t - TWIST_START) / TWIST_TIME * (1.0 - TWIST_MIN), TWIST_MIN, 1.0)
+	if level > 0:
+		twist = level_twist(level)
 	if _dir == Vector2i.UP:
 		_dir = Vector2i.LEFT if rng.randi() % 2 == 0 else Vector2i.RIGHT
 		var length := rng.randf_range(maxf(width, 4.0), maxf(width, 4.0) + 6.0) * twist
