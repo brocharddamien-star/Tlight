@@ -1,7 +1,7 @@
 extends "res://corridor.gd"
 ## Rallye, sous-mode COULOIR : 40 niveaux de 30 s à 1000 km/h, sur une piste
-## de plus en plus étroite d'un niveau à l'autre (9 cases de large au niveau 1,
-## 0,6 au niveau 30) ; du 31 au 40, elle reste à 0,6 mais tourne de plus en plus.
+## qui rétrécit à chaque niveau : 9 cases de large au niveau 1, à peine plus que
+## la moto au niveau 40 (0,1 case = 1,6 unité ; la moto en fait 0,5).
 ##
 ## La piste est une suite de tronçons droits, en zigzag : on monte, on part à
 ## gauche ou à droite, on remonte... Elle ne redescend jamais, et chaque montée
@@ -25,7 +25,8 @@ const TWIST_START := 300.0       # après 5 minutes, les lignes droites raccourc
 const TWIST_TIME := 120.0        # ... jusqu'à leur plus court 2 minutes plus tard
 const TWIST_MIN := 0.3           # (30 % de leur longueur, et jamais moins de 1,5 case)
 const LEVEL_KMH := 1000.0        # niveaux : vitesse fixe
-const NARROW_LEVELS := 30        # niveaux où la piste rétrécit (de 9 à 0,6 case)
+const LAST_LEVEL := 40
+const LAST_WIDTH := 0.1          # largeur au dernier niveau, en cases
 const AHEAD := 55.0              # cases de piste construites devant la moto
 const BEHIND := 3.0              # ... et derrière elle
 
@@ -54,16 +55,11 @@ static func kmh_at(time: float) -> float:
 	return lerpf(START_KMH, END_KMH, clampf(time / RAMP_TIME, 0.0, 1.0))
 
 
-## Largeur de la piste d'un niveau, en cases : de 9 au niveau 1 à 0,6 au
-## niveau 30, en rétrécissant de moins en moins ; puis 0,6.
+## Largeur de la piste d'un niveau, en cases : chaque niveau est environ 11 %
+## plus étroit que le précédent, de 9 au niveau 1 jusqu'à 0,1 au niveau 40.
 static func level_width(number: int) -> float:
-	var t := clampf(float(number - 1) / (NARROW_LEVELS - 1), 0.0, 1.0)
-	return 0.6 + 8.4 * (1.0 - t) * (1.0 - t)
-
-
-## Niveaux 31 à 40 : les lignes droites raccourcissent (100 % au 30, 30 % au 40).
-static func level_twist(number: int) -> float:
-	return clampf(1.0 - float(number - NARROW_LEVELS) / 10.0 * (1.0 - TWIST_MIN), TWIST_MIN, 1.0)
+	var t := clampf(float(number - 1) / (LAST_LEVEL - 1), 0.0, 1.0)
+	return 9.0 * pow(LAST_WIDTH / 9.0, t)
 
 
 static func width_at(time: float) -> float:
@@ -104,7 +100,7 @@ func _add_next_run() -> void:
 	var t := maxf(_gen_time, _now)
 	var twist := clampf(1.0 - (t - TWIST_START) / TWIST_TIME * (1.0 - TWIST_MIN), TWIST_MIN, 1.0)
 	if level > 0:
-		twist = level_twist(level)
+		twist = 1.0
 	if _dir == Vector2i.UP:
 		_dir = Vector2i.LEFT if rng.randi() % 2 == 0 else Vector2i.RIGHT
 		var length := rng.randf_range(maxf(width, 4.0), maxf(width, 4.0) + 6.0) * twist

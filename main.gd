@@ -738,7 +738,7 @@ func _win_track() -> void:
 	var message := "Level %d cleared: %d seconds at %d km/h." % [track_level, TRACK_TIME,
 			roundi(track_kmh(track_level))]
 	if wide:
-		message = "Corridor level %d cleared: %d seconds at 1000 km/h, on a track %.1f wide." % [
+		message = "Corridor level %d cleared: %d seconds at 1000 km/h, on a track %.2f wide." % [
 				track_level, TRACK_TIME, WideTrack.level_width(track_level)]
 	if track_level == TRACK_LEVELS:
 		message += "\nWell done, that was the last level!"
@@ -1241,7 +1241,7 @@ func _follow_wide() -> bool:
 
 func _update_width_label() -> void:
 	var track: WideTrack = corridor
-	level_label.text = "CORRIDOR %d / %d · width %.1f" % [track_level, TRACK_LEVELS, track.width_near(corridor_index)]
+	level_label.text = "CORRIDOR %d / %d · width %.2f" % [track_level, TRACK_LEVELS, track.width_near(corridor_index)]
 
 
 ## Rallye : affiche le prochain virage, et à combien de mètres il est.
@@ -1781,7 +1781,8 @@ func _add_track_grid() -> void:
 		var button := Button.new()
 		var info := "%d km/h" % roundi(track_kmh(i))
 		if wide:
-			info = "width %.1f" % WideTrack.level_width(i)
+			var w := WideTrack.level_width(i)
+			info = ("width %.1f" if w >= 1.0 else "width %.2f") % w
 		if _paid_only(i, FREE_TRACK_LEVELS):
 			info = "full version"
 		elif not is_track_unlocked(i):
